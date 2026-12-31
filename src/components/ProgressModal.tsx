@@ -46,11 +46,17 @@ export function ProgressModal({
     : 0;
 
   const stageLabel =
-    progress?.stage === "deleting"
-      ? "Removing Destination-Only files"
-      : progress?.stage === "flushing"
-        ? "Flushing OS buffers to drive..."
-        : "Copying files atomically";
+    progress?.stage === "moving"
+      ? "Renaming moved files on drive..."
+      : progress?.stage === "archiving"
+        ? "Archiving previous version to _BroSync_Archive..."
+        : progress?.stage === "deleting"
+          ? "Removing Destination-Only files"
+          : progress?.stage === "verifying"
+            ? "Verifying BLAKE3 checksum on destination..."
+            : progress?.stage === "flushing"
+              ? "Flushing OS buffers to drive..."
+              : "Copying files atomically";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
@@ -180,6 +186,40 @@ export function ProgressModal({
                 <div className="text-[10px] text-neutral-400">Skipped</div>
               </div>
             </div>
+
+            {(report.movedCount > 0 ||
+              report.archivedCount > 0 ||
+              report.encryptedCount > 0 ||
+              report.resumedCount > 0 ||
+              report.verifiedCount > 0) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                {report.movedCount > 0 && (
+                  <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-cyan-300">
+                    Moved/renamed: <strong>{report.movedCount}</strong>
+                  </span>
+                )}
+                {report.encryptedCount > 0 && (
+                  <span className="rounded border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-violet-300">
+                    Encrypted (ChaCha20): <strong>{report.encryptedCount}</strong>
+                  </span>
+                )}
+                {report.archivedCount > 0 && (
+                  <span className="rounded border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-neutral-200">
+                    Archived to _BroSync_Archive: <strong>{report.archivedCount}</strong>
+                  </span>
+                )}
+                {report.resumedCount > 0 && (
+                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+                    Resumed large files: <strong>{report.resumedCount}</strong>
+                  </span>
+                )}
+                {report.verifiedCount > 0 && (
+                  <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                    BLAKE3 verified: <strong>{report.verifiedCount}</strong>
+                  </span>
+                )}
+              </div>
+            )}
 
             {report.failedItems.length > 0 && (
               <div className="mt-3">

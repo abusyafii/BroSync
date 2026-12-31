@@ -1,21 +1,132 @@
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use filetime::{set_file_mtime, FileTime};
+use serde::{Deserialize, Serialize};
 
-use crate::differ::validate_source_dest_paths;
-use crate::drives::{get_disk_space, is_mtp_path};
-use crate::models::{
-    CoreError, FailedItem, SyncActionItem, SyncActionKind, SyncMode, SyncProgressEvent,
-    SyncReport, SyncRequest, SyncStage,
+use crate::crypto::{encrypt_file_atomic, encrypted_dest_path};
+use crate::differ::{compute_blake3_file, validate_source_dest_paths};
+use crate::drives::{
+    get_disk_space, is_mtp_path, list_mounted_drives, split_path_into_drive_and_relative,
 };
+use crate::models::{
+    ActionLogItem, ActionLogOutcome, ArchiveRetentionPolicy, CoreError, FailedItem, SyncActionItem,
+    SyncActionKind, SyncMode, SyncProgressEvent, SyncReport, SyncRequest, SyncStage,
+};
+use crate::versioning::{archive_existing_file, current_snapshot_id, prune_archive};
 
 const COPY_BUF_SIZE: usize = 256 * 1024; // 256 KB sequential streaming buffer
 const CIRCUIT_BREAKER_THRESHOLD: usize = 5;
+const DEFAULT_RESUMABLE_THRESHOLD: u64 = 100 * 1024 * 1024; // 100 MiB
+const DEFAULT_RESUME_CHUNK_SIZE: u64 = 16 * 1024 * 1024; // 16 MiB
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResumeSidecar {
+    source_size: u64,
+    source_mtime: i64,
+    chunk_size_bytes: u64,
+    bytes_written: u64,
+    chunk_hashes: Vec<String>,
+}
+
+#[derive(Debug)]
+struct CopyOutcome {
+    bytes_total: u64,
+    resumed: bool,
+    verified: bool,
+    encrypted: bool,
+}
+
+enum CopyCallbackEvent {
+    Chunk(u64),
+    Verifying,
+}
+
+/// Thread-safe Token-Bucket I/O rate limiter (`max_bytes_per_sec`).
+struct RateLimiter {
+    rate_bytes_per_sec: f64,
+    burst_bytes: f64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl RateLimiter {
+    fn new(max_bytes_per_sec: u64) -> Self {
+        let rate = max_bytes_per_sec.max(64 * 1024) as f64;
+        // Allow up to 0.25s burst (minimum 256 KB) for smooth streaming
+        let burst = (rate * 0.25).max(COPY_BUF_SIZE as f64);
+        Self {
+            rate_bytes_per_sec: rate,
+            burst_bytes: burst,
+            state: Mutex::new((burst, Instant::now())),
+        }
+    }
+
+    fn acquire(&self, bytes: u64, cancel_flag: &AtomicBool) {
+        if bytes == 0 {
+            return;
+        }
+        let needed = bytes as f64;
+        loop {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+            let sleep_for = {
+                let mut guard = self.state.lock().unwrap();
+                let now = Instant::now();
+                let elapsed = now.duration_since(guard.1).as_secs_f64();
+                guard.0 = (guard.0 + elapsed * self.rate_bytes_per_sec).min(self.burst_bytes);
+                guard.1 = now;
+
+                if guard.0 >= needed {
+                    guard.0 -= needed;
+                    None
+                } else {
+                    let deficit = needed - guard.0;
+                    let wait_secs = (deficit / self.rate_bytes_per_sec).min(0.15);
+                    Some(Duration::from_secs_f64(wait_secs.max(0.002)))
+                }
+            };
+            match sleep_for {
+                None => return,
+                Some(dur) => std::thread::sleep(dur),
+            }
+        }
+    }
+}
+
+fn resolve_effective_workers(
+    requested: Option<usize>,
+    source_is_mtp: bool,
+    dest_is_mtp: bool,
+    dst_root: &Path,
+    copy_count: usize,
+) -> usize {
+    if source_is_mtp || dest_is_mtp || copy_count <= 1 {
+        return 1;
+    }
+    if let Some(n) = requested {
+        return n.clamp(1, 4);
+    }
+    // Auto storage-aware concurrency: 1 worker for HDDs, 3 workers for external SSD/NVMe bursts
+    if copy_count >= 8 {
+        let drives = list_mounted_drives();
+        if let Some((drive, _)) =
+            split_path_into_drive_and_relative(&dst_root.to_string_lossy(), &drives)
+        {
+            if drive.is_rotational == Some(false) {
+                return 3;
+            }
+        }
+    }
+    1
+}
 
 fn is_protected_mirror_root(canonical_dest: &Path) -> bool {
     if canonical_dest == Path::new("/") {
@@ -31,6 +142,7 @@ fn is_protected_mirror_root(canonical_dest: &Path) -> bool {
     false
 }
 
+#[cfg(unix)]
 fn is_fatal_device_error(err: &std::io::Error) -> bool {
     matches!(
         err.raw_os_error(),
@@ -43,13 +155,33 @@ fn is_fatal_device_error(err: &std::io::Error) -> bool {
     )
 }
 
+#[cfg(not(unix))]
+fn is_fatal_device_error(_err: &std::io::Error) -> bool {
+    false
+}
+
 fn temp_file_path(dest_file: &Path) -> PathBuf {
     let file_name = dest_file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
-    let tmp_name = format!(".brosync.{file_name}.tmp");
-    dest_file.with_file_name(tmp_name)
+    dest_file.with_file_name(format!(".brosync.{file_name}.tmp"))
+}
+
+fn part_file_path(dest_file: &Path) -> PathBuf {
+    let file_name = dest_file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    dest_file.with_file_name(format!(".brosync.{file_name}.part"))
+}
+
+fn resume_sidecar_path(dest_file: &Path) -> PathBuf {
+    let file_name = dest_file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    dest_file.with_file_name(format!(".brosync.{file_name}.resume.json"))
 }
 
 fn prune_empty_parents(mut dir: Option<&Path>, stop_at: &Path) {
@@ -68,11 +200,84 @@ fn flush_destination_fs(dest_root: &Path) {
     if is_mtp_path(dest_root) {
         return;
     }
+    #[cfg(target_os = "linux")]
     if let Ok(dir_file) = File::open(dest_root) {
         unsafe {
             libc::syncfs(dir_file.as_raw_fd());
         }
     }
+}
+
+fn hash_file_range(path: &Path, start: u64, len: u64) -> Result<String, CoreError> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut remaining = len;
+
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(buf.len());
+        let n = file.read(&mut buf[..to_read])?;
+        if n == 0 {
+            return Err(CoreError::Other("Unexpected EOF while verifying resume chunk".to_string()));
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn save_resume_sidecar(path: &Path, sidecar: &ResumeSidecar) -> Result<(), CoreError> {
+    let json = serde_json::to_string(sidecar)
+        .map_err(|e| CoreError::Other(format!("Failed to serialize resume sidecar: {e}")))?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+fn try_validate_resume_state(
+    part_path: &Path,
+    sidecar_path: &Path,
+    src_size: u64,
+    src_mtime: i64,
+) -> Option<ResumeSidecar> {
+    if !part_path.exists() || !sidecar_path.exists() {
+        return None;
+    }
+    let raw = fs::read_to_string(sidecar_path).ok()?;
+    let sidecar: ResumeSidecar = serde_json::from_str(&raw).ok()?;
+
+    if sidecar.source_size != src_size
+        || (sidecar.source_mtime - src_mtime).abs() > 2
+        || sidecar.chunk_size_bytes == 0
+        || sidecar.bytes_written == 0
+        || sidecar.bytes_written > src_size
+        || sidecar.chunk_hashes.is_empty()
+    {
+        return None;
+    }
+
+    let part_meta = fs::metadata(part_path).ok()?;
+    if part_meta.len() < sidecar.bytes_written {
+        return None;
+    }
+
+    // Verify the last completed chunk's BLAKE3 digest in .part
+    let completed_chunks = sidecar.chunk_hashes.len() as u64;
+    let verified_offset = completed_chunks.saturating_mul(sidecar.chunk_size_bytes);
+    if verified_offset == 0 || verified_offset > sidecar.bytes_written {
+        return None;
+    }
+    let last_chunk_start = verified_offset - sidecar.chunk_size_bytes;
+    let expected_hash = sidecar.chunk_hashes.last()?;
+    let actual_hash = hash_file_range(part_path, last_chunk_start, sidecar.chunk_size_bytes).ok()?;
+    if &actual_hash != expected_hash {
+        return None;
+    }
+
+    Some(ResumeSidecar {
+        bytes_written: verified_offset,
+        ..sidecar
+    })
 }
 
 fn compute_required_free_bytes(
@@ -85,7 +290,6 @@ fn compute_required_free_bytes(
     let mut net_delta: i128 = 0;
     let mut max_overwrite_size: u64 = 0;
 
-    // Permanent deletions run before copies and reclaim space
     for del in perm_delete_actions {
         if let Ok(meta) = fs::metadata(dst_root.join(&del.relative_path)) {
             net_delta -= meta.len() as i128;
@@ -111,7 +315,7 @@ fn compute_required_free_bytes(
                     max_overwrite_size = src_sz;
                 }
             }
-            SyncActionKind::DeleteDestOnly => {}
+            SyncActionKind::DeleteDestOnly | SyncActionKind::MoveRenamed => {}
         }
     }
 
@@ -120,14 +324,15 @@ fn compute_required_free_bytes(
     (total_transfer, required)
 }
 
-fn atomic_copy_file<F>(
+fn atomic_copy_small_file<F>(
     src_path: &Path,
     dst_path: &Path,
+    verify_after_copy: bool,
     cancel_flag: &AtomicBool,
-    on_chunk: &mut F,
-) -> Result<u64, CoreError>
+    on_event: &mut F,
+) -> Result<CopyOutcome, CoreError>
 where
-    F: FnMut(u64),
+    F: FnMut(CopyCallbackEvent),
 {
     if let Some(parent) = dst_path.parent() {
         fs::create_dir_all(parent)?;
@@ -139,10 +344,15 @@ where
     let mut reader = File::open(src_path)?;
     let tmp_path = temp_file_path(dst_path);
 
-    let copy_res: Result<u64, CoreError> = (|| {
+    let copy_res: Result<CopyOutcome, CoreError> = (|| {
         let mut writer = File::create(&tmp_path)?;
         let mut buf = vec![0u8; COPY_BUF_SIZE];
         let mut written_total: u64 = 0;
+        let mut src_hasher = if verify_after_copy {
+            Some(blake3::Hasher::new())
+        } else {
+            None
+        };
 
         loop {
             if cancel_flag.load(Ordering::Relaxed) {
@@ -153,20 +363,40 @@ where
                 break;
             }
             writer.write_all(&buf[..n])?;
+            if let Some(h) = src_hasher.as_mut() {
+                h.update(&buf[..n]);
+            }
             written_total = written_total.saturating_add(n as u64);
-            on_chunk(n as u64);
+            on_event(CopyCallbackEvent::Chunk(n as u64));
         }
 
-        // Flush OS buffers for this file before atomic rename
         let _ = writer.sync_data();
         drop(writer);
+
+        let mut verified = false;
+        if let Some(h) = src_hasher {
+            on_event(CopyCallbackEvent::Verifying);
+            let expected = *h.finalize().as_bytes();
+            let actual = compute_blake3_file(&tmp_path, cancel_flag)?;
+            if actual != expected {
+                return Err(CoreError::VerificationFailed(
+                    dst_path.display().to_string(),
+                ));
+            }
+            verified = true;
+        }
 
         if let Some(mtime) = src_mtime {
             let _ = set_file_mtime(&tmp_path, mtime);
         }
 
         fs::rename(&tmp_path, dst_path)?;
-        Ok(written_total)
+        Ok(CopyOutcome {
+            bytes_total: written_total,
+            resumed: false,
+            verified,
+            encrypted: false,
+        })
     })();
 
     if copy_res.is_err() {
@@ -176,13 +406,164 @@ where
     copy_res
 }
 
+fn resumable_copy_large_file<F>(
+    src_path: &Path,
+    dst_path: &Path,
+    chunk_size: u64,
+    verify_after_copy: bool,
+    cancel_flag: &AtomicBool,
+    on_event: &mut F,
+) -> Result<CopyOutcome, CoreError>
+where
+    F: FnMut(CopyCallbackEvent),
+{
+    if let Some(parent) = dst_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let src_meta = fs::metadata(src_path)?;
+    let src_size = src_meta.len();
+    let src_mtime_ft = src_meta.modified().ok().map(FileTime::from_system_time);
+    let src_mtime_secs = src_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let part_path = part_file_path(dst_path);
+    let sidecar_path = resume_sidecar_path(dst_path);
+
+    let mut sidecar = if let Some(valid) =
+        try_validate_resume_state(&part_path, &sidecar_path, src_size, src_mtime_secs)
+    {
+        valid
+    } else {
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_file(&sidecar_path);
+        ResumeSidecar {
+            source_size: src_size,
+            source_mtime: src_mtime_secs,
+            chunk_size_bytes: chunk_size,
+            bytes_written: 0,
+            chunk_hashes: Vec::new(),
+        }
+    };
+
+    let resumed = sidecar.bytes_written > 0;
+
+    let mut reader = File::open(src_path)?;
+    let mut writer = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&part_path)?;
+
+    if resumed {
+        writer.set_len(sidecar.bytes_written)?;
+        writer.seek(SeekFrom::Start(sidecar.bytes_written))?;
+        reader.seek(SeekFrom::Start(sidecar.bytes_written))?;
+        on_event(CopyCallbackEvent::Chunk(sidecar.bytes_written));
+    } else {
+        writer.set_len(0)?;
+        writer.seek(SeekFrom::Start(0))?;
+    }
+
+    let mut buf = vec![0u8; COPY_BUF_SIZE];
+    let mut chunk_hasher = blake3::Hasher::new();
+    let mut bytes_in_current_chunk: u64 = 0;
+
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = writer.sync_data();
+            // Intentionally keep .part and .resume.json so the next sync resumes cleanly!
+            return Err(CoreError::Cancelled);
+        }
+
+        let remaining_in_chunk = sidecar
+            .chunk_size_bytes
+            .saturating_sub(bytes_in_current_chunk);
+        let read_cap = (remaining_in_chunk as usize).min(buf.len()).max(1);
+        let n = reader.read(&mut buf[..read_cap])?;
+        if n == 0 {
+            break;
+        }
+
+        writer.write_all(&buf[..n])?;
+        chunk_hasher.update(&buf[..n]);
+        bytes_in_current_chunk = bytes_in_current_chunk.saturating_add(n as u64);
+        sidecar.bytes_written = sidecar.bytes_written.saturating_add(n as u64);
+        on_event(CopyCallbackEvent::Chunk(n as u64));
+
+        if bytes_in_current_chunk >= sidecar.chunk_size_bytes {
+            let digest = chunk_hasher.finalize().to_hex().to_string();
+            sidecar.chunk_hashes.push(digest);
+            let _ = save_resume_sidecar(&sidecar_path, &sidecar);
+            chunk_hasher = blake3::Hasher::new();
+            bytes_in_current_chunk = 0;
+        }
+    }
+
+    let _ = writer.sync_data();
+    drop(writer);
+    drop(reader);
+
+    let mut verified = false;
+    if verify_after_copy {
+        on_event(CopyCallbackEvent::Verifying);
+        let src_hash = compute_blake3_file(src_path, cancel_flag)?;
+        let dst_hash = compute_blake3_file(&part_path, cancel_flag)?;
+        if src_hash != dst_hash {
+            let _ = fs::remove_file(&part_path);
+            let _ = fs::remove_file(&sidecar_path);
+            return Err(CoreError::VerificationFailed(
+                dst_path.display().to_string(),
+            ));
+        }
+        verified = true;
+    }
+
+    if let Some(mtime) = src_mtime_ft {
+        let _ = set_file_mtime(&part_path, mtime);
+    }
+
+    fs::rename(&part_path, dst_path)?;
+    let _ = fs::remove_file(&sidecar_path);
+
+    Ok(CopyOutcome {
+        bytes_total: sidecar.bytes_written,
+        resumed,
+        verified,
+        encrypted: false,
+    })
+}
+
 pub fn execute_sync<F>(
     request: &SyncRequest,
+    cancel_flag: &AtomicBool,
+    on_progress: F,
+) -> Result<SyncReport, CoreError>
+where
+    F: FnMut(SyncProgressEvent) + Send,
+{
+    execute_sync_with_options(
+        request,
+        DEFAULT_RESUMABLE_THRESHOLD,
+        DEFAULT_RESUME_CHUNK_SIZE,
+        cancel_flag,
+        on_progress,
+    )
+}
+
+fn execute_sync_with_options<F>(
+    request: &SyncRequest,
+    resumable_threshold: u64,
+    resume_chunk_size: u64,
     cancel_flag: &AtomicBool,
     mut on_progress: F,
 ) -> Result<SyncReport, CoreError>
 where
-    F: FnMut(SyncProgressEvent),
+    F: FnMut(SyncProgressEvent) + Send,
 {
     let start = Instant::now();
     let src_root = Path::new(&request.source);
@@ -203,21 +584,25 @@ where
     }
 
     let source_is_mtp = is_mtp_path(src_root);
+    let dest_is_mtp = is_mtp_path(dst_root);
+    let archive_snapshot_id = if request.archive_before_overwrite && !dest_is_mtp {
+        Some(current_snapshot_id())
+    } else {
+        None
+    };
 
-    // Separate actions by phase:
-    // 1. Permanent deletions (Mirror + !use_trash) run BEFORE copies to reclaim disk space
-    // 2. Copies (CopyNew & OverwriteModified)
-    // 3. Trash deletions (Mirror + use_trash) run AFTER copies (Trash doesn't free disk space anyway)
+    let mut moves: Vec<&SyncActionItem> = Vec::new();
     let mut perm_deletes: Vec<&SyncActionItem> = Vec::new();
     let mut trash_deletes: Vec<&SyncActionItem> = Vec::new();
     let mut copies: Vec<&SyncActionItem> = Vec::new();
 
     for item in &request.actions {
         match item.action {
+            SyncActionKind::MoveRenamed => moves.push(item),
             SyncActionKind::CopyNew | SyncActionKind::OverwriteModified => copies.push(item),
             SyncActionKind::DeleteDestOnly => {
                 if request.mode == SyncMode::Mirror {
-                    if request.use_trash {
+                    if request.use_trash || archive_snapshot_id.is_some() {
                         trash_deletes.push(item);
                     } else {
                         perm_deletes.push(item);
@@ -230,7 +615,6 @@ where
     let (total_transfer_bytes, required_free_bytes) =
         compute_required_free_bytes(src_root, dst_root, &copies, &perm_deletes);
 
-    // Pre-flight disk space verification (skip strict block only if target reports 0 total_bytes, e.g. MTP)
     if let Ok(space) = get_disk_space(dst_root) {
         if space.total_bytes > 0 && required_free_bytes > space.free_bytes {
             return Err(CoreError::InsufficientSpace {
@@ -240,7 +624,7 @@ where
         }
     }
 
-    let total_files = perm_deletes.len() + copies.len() + trash_deletes.len();
+    let total_files = moves.len() + perm_deletes.len() + copies.len() + trash_deletes.len();
     let mut report = SyncReport::default();
     let mut completed_files: usize = 0;
     let mut bytes_transferred: u64 = 0;
@@ -270,7 +654,6 @@ where
         }
     };
 
-    // Helper closure for deleting destination-only items
     let run_delete_batch = |batch: &[&SyncActionItem],
                             use_trash: bool,
                             current_bytes_transferred: u64,
@@ -293,15 +676,23 @@ where
                 return false;
             }
 
-            // Stale-diff protection: if file appeared in Source since scan, do NOT delete it!
             let src_path = src_root.join(&item.relative_path);
             if src_path.exists() {
                 report.skipped_count += 1;
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Skipped,
+                    bytes: 0,
+                    verified: false,
+                    error: Some("File appeared in Source after scan".to_string()),
+                });
                 *completed_files += 1;
                 continue;
             }
 
             let dst_path = dst_root.join(&item.relative_path);
+            let dst_size = fs::metadata(&dst_path).map(|m| m.len()).unwrap_or(0);
             if !dst_path.exists() {
                 report.skipped_count += 1;
                 *completed_files += 1;
@@ -318,21 +709,40 @@ where
                 last_emit,
             );
 
-            let del_res: Result<(), (String, bool)> = if use_trash {
-                trash::delete(&dst_path).map_err(|e| {
-                    (
-                        format!("Trash failed (permanent delete was NOT performed): {e}"),
-                        false,
-                    )
-                })
+            let del_res: Result<bool, (String, bool)> = if let Some(snap_id) = &archive_snapshot_id {
+                archive_existing_file(dst_root, &item.relative_path, snap_id)
+                    .map(|_| true)
+                    .map_err(|e| (format!("Archive before delete failed: {e}"), false))
+            } else if use_trash {
+                trash::delete(&dst_path)
+                    .map(|_| false)
+                    .map_err(|e| {
+                        (
+                            format!("Trash failed (permanent delete was NOT performed): {e}"),
+                            false,
+                        )
+                    })
             } else {
-                fs::remove_file(&dst_path).map_err(|e| (e.to_string(), is_fatal_device_error(&e)))
+                fs::remove_file(&dst_path)
+                    .map(|_| false)
+                    .map_err(|e| (e.to_string(), is_fatal_device_error(&e)))
             };
 
             match del_res {
-                Ok(()) => {
+                Ok(was_archived) => {
                     *consecutive_io_errors = 0;
                     report.deleted_count += 1;
+                    if was_archived {
+                        report.archived_count += 1;
+                    }
+                    report.action_logs.push(ActionLogItem {
+                        relative_path: item.relative_path.clone(),
+                        action: item.action,
+                        outcome: ActionLogOutcome::Deleted,
+                        bytes: dst_size,
+                        verified: false,
+                        error: None,
+                    });
                     prune_empty_parents(dst_path.parent(), dst_root);
                 }
                 Err((err_msg, fatal)) => {
@@ -340,6 +750,14 @@ where
                     report.failed_items.push(FailedItem {
                         action: (*item).clone(),
                         error: err_msg.clone(),
+                    });
+                    report.action_logs.push(ActionLogItem {
+                        relative_path: item.relative_path.clone(),
+                        action: item.action,
+                        outcome: ActionLogOutcome::Failed,
+                        bytes: dst_size,
+                        verified: false,
+                        error: Some(err_msg.clone()),
                     });
                     if fatal || *consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
                         report.aborted_reason = Some(if fatal {
@@ -359,8 +777,87 @@ where
         true
     };
 
+    // Phase 0: Instant Move/Rename operations on destination drive
+    for item in &moves {
+        if cancel_flag.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+        let Some(old_rel) = item.move_from_path.as_deref() else {
+            report.skipped_count += 1;
+            completed_files += 1;
+            continue;
+        };
+
+        let old_dst = dst_root.join(old_rel);
+        let new_dst = dst_root.join(&item.relative_path);
+        let file_size = fs::metadata(&old_dst).map(|m| m.len()).unwrap_or(0);
+
+        if !old_dst.is_file() || new_dst.exists() {
+            report.skipped_count += 1;
+            completed_files += 1;
+            continue;
+        }
+
+        emit_progress(
+            &mut on_progress,
+            SyncStage::Moving,
+            &format!("{old_rel} -> {}", item.relative_path),
+            completed_files,
+            bytes_transferred,
+            false,
+            &mut last_emit,
+        );
+
+        let move_res: Result<(), std::io::Error> = (|| {
+            if let Some(parent) = new_dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(&old_dst, &new_dst)?;
+            Ok(())
+        })();
+
+        match move_res {
+            Ok(()) => {
+                consecutive_io_errors = 0;
+                report.moved_count += 1;
+                prune_empty_parents(old_dst.parent(), dst_root);
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Moved,
+                    bytes: file_size,
+                    verified: false,
+                    error: None,
+                });
+            }
+            Err(io_err) => {
+                let fatal = is_fatal_device_error(&io_err);
+                let msg = io_err.to_string();
+                consecutive_io_errors += 1;
+                report.failed_items.push(FailedItem {
+                    action: (*item).clone(),
+                    error: msg.clone(),
+                });
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Failed,
+                    bytes: file_size,
+                    verified: false,
+                    error: Some(msg.clone()),
+                });
+                if fatal || consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
+                    report.aborted_reason = Some(format!("Move/rename error aborted sync: {msg}"));
+                    break;
+                }
+            }
+        }
+        completed_files += 1;
+    }
+
     // Phase 1: Permanent deletions (if opted-in)
-    if !perm_deletes.is_empty()
+    if !report.cancelled && report.aborted_reason.is_none() && !perm_deletes.is_empty()
         && !run_delete_batch(
             &perm_deletes,
             false,
@@ -377,7 +874,232 @@ where
         return Ok(report);
     }
 
-    // Phase 2: Sequential atomic copies
+    let rate_limiter = request.max_bytes_per_sec.map(RateLimiter::new);
+    let encrypt_pass = request
+        .encrypt_passphrase
+        .as_deref()
+        .filter(|p| !p.is_empty());
+    let effective_workers = resolve_effective_workers(
+        request.parallel_workers,
+        source_is_mtp,
+        dest_is_mtp,
+        dst_root,
+        copies.len(),
+    );
+
+    // Phase 2: Sequential (HDD/MTP default) OR Adaptive Parallel (SSD) atomic / resumable / encrypted copies
+    if effective_workers > 1 && !report.cancelled && report.aborted_reason.is_none() {
+        let next_idx = AtomicUsize::new(0);
+        let shared_completed = AtomicUsize::new(completed_files);
+        let shared_bytes = AtomicU64::new(bytes_transferred);
+        let shared_consecutive_errors = AtomicUsize::new(consecutive_io_errors);
+        let shared_aborted = AtomicBool::new(false);
+        let report_mutex = Mutex::new(report);
+        let progress_mutex = Mutex::new((&mut on_progress, last_emit));
+
+        std::thread::scope(|scope| {
+            for _ in 0..effective_workers {
+                scope.spawn(|| loop {
+                    if cancel_flag.load(Ordering::Relaxed)
+                        || shared_aborted.load(Ordering::Relaxed)
+                    {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= copies.len() {
+                        break;
+                    }
+                    let item = copies[idx];
+                    if !dst_root.exists() {
+                        shared_aborted.store(true, Ordering::SeqCst);
+                        if let Ok(mut rep) = report_mutex.lock() {
+                            rep.aborted_reason = Some(
+                                "Destination drive disconnected or mount point vanished during sync"
+                                    .to_string(),
+                            );
+                        }
+                        break;
+                    }
+
+                    let src_path = src_root.join(&item.relative_path);
+                    let dst_path = dst_root.join(&item.relative_path);
+
+                    let Ok(src_meta) = fs::metadata(&src_path) else {
+                        if let Ok(mut rep) = report_mutex.lock() {
+                            rep.skipped_count += 1;
+                            rep.failed_items.push(FailedItem {
+                                action: (*item).clone(),
+                                error: "Source file disappeared after scan (skipped safely)"
+                                    .to_string(),
+                            });
+                        }
+                        shared_completed.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    if !src_meta.is_file() {
+                        if let Ok(mut rep) = report_mutex.lock() {
+                            rep.skipped_count += 1;
+                        }
+                        shared_completed.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+
+                    if item.action == SyncActionKind::OverwriteModified && dst_path.is_file() {
+                        if let Some(snap_id) = &archive_snapshot_id {
+                            if archive_existing_file(dst_root, &item.relative_path, snap_id).is_ok()
+                            {
+                                if let Ok(mut rep) = report_mutex.lock() {
+                                    rep.archived_count += 1;
+                                }
+                            }
+                        }
+                    }
+
+                    let mut on_evt = |evt: CopyCallbackEvent| match evt {
+                        CopyCallbackEvent::Chunk(chunk_bytes) => {
+                            if let Some(rl) = &rate_limiter {
+                                rl.acquire(chunk_bytes, cancel_flag);
+                            }
+                            let cur_bytes =
+                                shared_bytes.fetch_add(chunk_bytes, Ordering::Relaxed) + chunk_bytes;
+                            if let Ok(mut pm) = progress_mutex.try_lock() {
+                                if pm.1.elapsed().as_millis() >= 60 {
+                                    let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
+                                    let speed = (cur_bytes as f64 / elapsed_secs) as u64;
+                                    (pm.0)(SyncProgressEvent {
+                                        stage: SyncStage::Copying,
+                                        current_file: item.relative_path.clone(),
+                                        completed_files: shared_completed.load(Ordering::Relaxed),
+                                        total_files,
+                                        bytes_transferred: cur_bytes,
+                                        total_bytes: total_transfer_bytes,
+                                        speed_bytes_per_sec: speed,
+                                    });
+                                    pm.1 = Instant::now();
+                                }
+                            }
+                        }
+                        CopyCallbackEvent::Verifying => {}
+                    };
+
+                    let copy_result = if let Some(pass) = encrypt_pass {
+                        let enc_target = encrypted_dest_path(&dst_path);
+                        encrypt_file_atomic(&src_path, &enc_target, pass, cancel_flag, &mut |n| {
+                            on_evt(CopyCallbackEvent::Chunk(n))
+                        })
+                        .map(|bytes_total| CopyOutcome {
+                            bytes_total,
+                            resumed: false,
+                            verified: false,
+                            encrypted: true,
+                        })
+                    } else if src_meta.len() >= resumable_threshold {
+                        resumable_copy_large_file(
+                            &src_path,
+                            &dst_path,
+                            resume_chunk_size,
+                            request.verify_after_copy,
+                            cancel_flag,
+                            &mut on_evt,
+                        )
+                    } else {
+                        atomic_copy_small_file(
+                            &src_path,
+                            &dst_path,
+                            request.verify_after_copy,
+                            cancel_flag,
+                            &mut on_evt,
+                        )
+                    };
+
+                    match copy_result {
+                        Ok(outcome) => {
+                            shared_consecutive_errors.store(0, Ordering::Relaxed);
+                            if let Ok(mut rep) = report_mutex.lock() {
+                                if outcome.resumed {
+                                    rep.resumed_count += 1;
+                                }
+                                if outcome.verified {
+                                    rep.verified_count += 1;
+                                }
+                                if outcome.encrypted {
+                                    rep.encrypted_count += 1;
+                                }
+                                let log_outcome = match item.action {
+                                    SyncActionKind::CopyNew => {
+                                        rep.copied_count += 1;
+                                        if outcome.resumed {
+                                            ActionLogOutcome::Resumed
+                                        } else {
+                                            ActionLogOutcome::Copied
+                                        }
+                                    }
+                                    SyncActionKind::OverwriteModified => {
+                                        rep.updated_count += 1;
+                                        if outcome.resumed {
+                                            ActionLogOutcome::Resumed
+                                        } else {
+                                            ActionLogOutcome::Updated
+                                        }
+                                    }
+                                    _ => ActionLogOutcome::Skipped,
+                                };
+                                rep.action_logs.push(ActionLogItem {
+                                    relative_path: item.relative_path.clone(),
+                                    action: item.action,
+                                    outcome: log_outcome,
+                                    bytes: outcome.bytes_total,
+                                    verified: outcome.verified,
+                                    error: None,
+                                });
+                            }
+                        }
+                        Err(CoreError::Cancelled) => {
+                            if let Ok(mut rep) = report_mutex.lock() {
+                                rep.cancelled = true;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            let fatal = matches!(&err, CoreError::Io(e) if is_fatal_device_error(e));
+                            let errs =
+                                shared_consecutive_errors.fetch_add(1, Ordering::Relaxed) + 1;
+                            let msg = err.to_string();
+                            if let Ok(mut rep) = report_mutex.lock() {
+                                rep.failed_items.push(FailedItem {
+                                    action: (*item).clone(),
+                                    error: msg.clone(),
+                                });
+                                rep.action_logs.push(ActionLogItem {
+                                    relative_path: item.relative_path.clone(),
+                                    action: item.action,
+                                    outcome: ActionLogOutcome::Failed,
+                                    bytes: src_meta.len(),
+                                    verified: false,
+                                    error: Some(msg.clone()),
+                                });
+                                if fatal || errs >= CIRCUIT_BREAKER_THRESHOLD {
+                                    shared_aborted.store(true, Ordering::SeqCst);
+                                    rep.aborted_reason = Some(format!(
+                                        "Sync aborted on device/I/O errors: {msg}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    shared_completed.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+
+        report = report_mutex.into_inner().unwrap();
+        completed_files = shared_completed.load(Ordering::Relaxed);
+        bytes_transferred = shared_bytes.load(Ordering::Relaxed);
+        consecutive_io_errors = shared_consecutive_errors.load(Ordering::Relaxed);
+        last_emit = progress_mutex.into_inner().unwrap().1;
+    } else {
+    // Sequential path (default for HDDs, MTP, and single files)
     for item in &copies {
         if cancel_flag.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -393,7 +1115,6 @@ where
         let src_path = src_root.join(&item.relative_path);
         let dst_path = dst_root.join(&item.relative_path);
 
-        // Stale-diff protection: verify source still exists and matches expected metadata
         let src_meta = match fs::metadata(&src_path) {
             Ok(m) if m.is_file() => m,
             Ok(_) => {
@@ -402,11 +1123,19 @@ where
                 continue;
             }
             Err(_) => {
-                // Source vanished between scan and execute -> skip safely (never delete destination!)
+                let err = "Source file disappeared after scan (skipped safely)".to_string();
                 report.skipped_count += 1;
                 report.failed_items.push(FailedItem {
                     action: (*item).clone(),
-                    error: "Source file disappeared after scan (skipped safely)".to_string(),
+                    error: err.clone(),
+                });
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Skipped,
+                    bytes: 0,
+                    verified: false,
+                    error: Some(err),
                 });
                 completed_files += 1;
                 continue;
@@ -415,10 +1144,19 @@ where
 
         if let Some(exp_size) = item.expected_src_size {
             if src_meta.len() != exp_size {
+                let err = "Source file changed since last scan; please re-scan".to_string();
                 report.skipped_count += 1;
                 report.failed_items.push(FailedItem {
                     action: (*item).clone(),
-                    error: "Source file changed since last scan; please re-scan".to_string(),
+                    error: err.clone(),
+                });
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Skipped,
+                    bytes: src_meta.len(),
+                    verified: false,
+                    error: Some(err),
                 });
                 completed_files += 1;
                 continue;
@@ -433,13 +1171,59 @@ where
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 if (actual_mtime - exp_mtime).abs() > 2 {
+                    let err = "Source file modified since last scan; please re-scan".to_string();
                     report.skipped_count += 1;
                     report.failed_items.push(FailedItem {
                         action: (*item).clone(),
-                        error: "Source file modified since last scan; please re-scan".to_string(),
+                        error: err.clone(),
+                    });
+                    report.action_logs.push(ActionLogItem {
+                        relative_path: item.relative_path.clone(),
+                        action: item.action,
+                        outcome: ActionLogOutcome::Skipped,
+                        bytes: src_meta.len(),
+                        verified: false,
+                        error: Some(err),
                     });
                     completed_files += 1;
                     continue;
+                }
+            }
+        }
+
+        // Phase 3: Archive existing destination file before overwriting Modified file
+        if item.action == SyncActionKind::OverwriteModified && dst_path.is_file() {
+            if let Some(snap_id) = &archive_snapshot_id {
+                emit_progress(
+                    &mut on_progress,
+                    SyncStage::Archiving,
+                    &item.relative_path,
+                    completed_files,
+                    bytes_transferred,
+                    false,
+                    &mut last_emit,
+                );
+                match archive_existing_file(dst_root, &item.relative_path, snap_id) {
+                    Ok(_) => {
+                        report.archived_count += 1;
+                    }
+                    Err(err) => {
+                        let msg = format!("Archive before overwrite failed: {err}");
+                        report.failed_items.push(FailedItem {
+                            action: (*item).clone(),
+                            error: msg.clone(),
+                        });
+                        report.action_logs.push(ActionLogItem {
+                            relative_path: item.relative_path.clone(),
+                            action: item.action,
+                            outcome: ActionLogOutcome::Failed,
+                            bytes: src_meta.len(),
+                            verified: false,
+                            error: Some(msg),
+                        });
+                        completed_files += 1;
+                        continue;
+                    }
                 }
             }
         }
@@ -454,27 +1238,109 @@ where
             &mut last_emit,
         );
 
-        let copy_result = atomic_copy_file(&src_path, &dst_path, cancel_flag, &mut |chunk_bytes| {
-            bytes_transferred = bytes_transferred.saturating_add(chunk_bytes);
-            emit_progress(
-                &mut on_progress,
-                SyncStage::Copying,
-                &item.relative_path,
-                completed_files,
-                bytes_transferred,
-                false,
-                &mut last_emit,
-            );
-        });
+        let use_resumable = !dest_is_mtp && src_meta.len() >= resumable_threshold;
+
+        let mut handle_copy_event = |evt: CopyCallbackEvent| match evt {
+            CopyCallbackEvent::Chunk(chunk_bytes) => {
+                if let Some(rl) = &rate_limiter {
+                    rl.acquire(chunk_bytes, cancel_flag);
+                }
+                bytes_transferred = bytes_transferred.saturating_add(chunk_bytes);
+                emit_progress(
+                    &mut on_progress,
+                    SyncStage::Copying,
+                    &item.relative_path,
+                    completed_files,
+                    bytes_transferred,
+                    false,
+                    &mut last_emit,
+                );
+            }
+            CopyCallbackEvent::Verifying => {
+                emit_progress(
+                    &mut on_progress,
+                    SyncStage::Verifying,
+                    &item.relative_path,
+                    completed_files,
+                    bytes_transferred,
+                    true,
+                    &mut last_emit,
+                );
+            }
+        };
+
+        let copy_result = if let Some(pass) = encrypt_pass {
+            let enc_target = encrypted_dest_path(&dst_path);
+            encrypt_file_atomic(&src_path, &enc_target, pass, cancel_flag, &mut |n| {
+                handle_copy_event(CopyCallbackEvent::Chunk(n))
+            })
+            .map(|bytes_total| CopyOutcome {
+                bytes_total,
+                resumed: false,
+                verified: false,
+                encrypted: true,
+            })
+        } else if use_resumable {
+            resumable_copy_large_file(
+                &src_path,
+                &dst_path,
+                resume_chunk_size,
+                request.verify_after_copy,
+                cancel_flag,
+                &mut handle_copy_event,
+            )
+        } else {
+            atomic_copy_small_file(
+                &src_path,
+                &dst_path,
+                request.verify_after_copy,
+                cancel_flag,
+                &mut handle_copy_event,
+            )
+        };
 
         match copy_result {
-            Ok(_) => {
+            Ok(outcome) => {
                 consecutive_io_errors = 0;
-                match item.action {
-                    SyncActionKind::CopyNew => report.copied_count += 1,
-                    SyncActionKind::OverwriteModified => report.updated_count += 1,
-                    SyncActionKind::DeleteDestOnly => {}
+                if outcome.resumed {
+                    report.resumed_count += 1;
                 }
+                if outcome.verified {
+                    report.verified_count += 1;
+                }
+                if outcome.encrypted {
+                    report.encrypted_count += 1;
+                }
+                let log_outcome = if outcome.resumed {
+                    match item.action {
+                        SyncActionKind::CopyNew => report.copied_count += 1,
+                        SyncActionKind::OverwriteModified => report.updated_count += 1,
+                        SyncActionKind::DeleteDestOnly | SyncActionKind::MoveRenamed => {}
+                    }
+                    ActionLogOutcome::Resumed
+                } else {
+                    match item.action {
+                        SyncActionKind::CopyNew => {
+                            report.copied_count += 1;
+                            ActionLogOutcome::Copied
+                        }
+                        SyncActionKind::OverwriteModified => {
+                            report.updated_count += 1;
+                            ActionLogOutcome::Updated
+                        }
+                        SyncActionKind::DeleteDestOnly | SyncActionKind::MoveRenamed => {
+                            ActionLogOutcome::Skipped
+                        }
+                    }
+                };
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: log_outcome,
+                    bytes: outcome.bytes_total,
+                    verified: outcome.verified,
+                    error: None,
+                });
             }
             Err(CoreError::Cancelled) => {
                 report.cancelled = true;
@@ -488,6 +1354,14 @@ where
                     action: (*item).clone(),
                     error: msg.clone(),
                 });
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Failed,
+                    bytes: src_meta.len(),
+                    verified: false,
+                    error: Some(msg.clone()),
+                });
                 if fatal || consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
                     report.aborted_reason = Some(if fatal {
                         format!("Device I/O error aborted sync: {msg}")
@@ -500,10 +1374,19 @@ where
                 }
             }
             Err(other_err) => {
+                let msg = other_err.to_string();
                 consecutive_io_errors += 1;
                 report.failed_items.push(FailedItem {
                     action: (*item).clone(),
-                    error: other_err.to_string(),
+                    error: msg.clone(),
+                });
+                report.action_logs.push(ActionLogItem {
+                    relative_path: item.relative_path.clone(),
+                    action: item.action,
+                    outcome: ActionLogOutcome::Failed,
+                    bytes: src_meta.len(),
+                    verified: false,
+                    error: Some(msg),
                 });
                 if consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
                     report.aborted_reason = Some(format!(
@@ -516,8 +1399,9 @@ where
 
         completed_files += 1;
     }
+    }
 
-    // Phase 3: Trash deletions (if not cancelled/aborted)
+    // Phase 3: Trash deletions
     if !report.cancelled && report.aborted_reason.is_none() && !trash_deletes.is_empty() {
         run_delete_batch(
             &trash_deletes,
@@ -531,10 +1415,22 @@ where
         );
     }
 
+    // Phase 3.5: Prune old _BroSync_Archive snapshots according to retention policy
+    if report.archived_count > 0 && !report.cancelled && report.aborted_reason.is_none() {
+        let policy = request
+            .archive_retention
+            .clone()
+            .unwrap_or_else(ArchiveRetentionPolicy::default);
+        let _ = prune_archive(dst_root, &policy);
+    }
+
     // Phase 4: Flush OS drive buffers before declaring completion
     if !report.cancelled
         && report.aborted_reason.is_none()
-        && (report.copied_count > 0 || report.updated_count > 0 || report.deleted_count > 0)
+        && (report.copied_count > 0
+            || report.updated_count > 0
+            || report.deleted_count > 0
+            || report.moved_count > 0)
     {
         emit_progress(
             &mut on_progress,
@@ -571,6 +1467,34 @@ mod tests {
     use crate::models::{CompareMethod, DiffStatus, ScanRequest};
     use tempfile::tempdir;
 
+    fn base_sync_request(
+        scan_id: String,
+        src: &Path,
+        dst: &Path,
+        mode: SyncMode,
+        use_trash: bool,
+        verify_after_copy: bool,
+        actions: Vec<SyncActionItem>,
+    ) -> SyncRequest {
+        SyncRequest {
+            scan_id,
+            source: src.to_string_lossy().into_owned(),
+            destination: dst.to_string_lossy().into_owned(),
+            mode,
+            use_trash,
+            verify_after_copy,
+            archive_before_overwrite: false,
+            archive_retention: None,
+            max_bytes_per_sec: None,
+            parallel_workers: None,
+            encrypt_passphrase: None,
+            profile_id: None,
+            profile_name: None,
+            compare_method: Some(CompareMethod::FastMetadata),
+            actions,
+        }
+    }
+
     #[test]
     fn safe_copy_copies_selected_and_preserves_orphans() {
         let src = tempdir().unwrap();
@@ -589,13 +1513,13 @@ mod tests {
                 mode: SyncMode::SafeCopy,
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
+                detect_moves: false,
             },
             &cancel,
             |_| {},
         )
         .unwrap();
 
-        // Select only docs/a.txt (leave docs/b.txt unchecked)
         let actions: Vec<SyncActionItem> = scan
             .entries
             .iter()
@@ -605,18 +1529,20 @@ mod tests {
                 action: SyncActionKind::CopyNew,
                 expected_src_size: e.src_size,
                 expected_src_mtime: e.src_mtime,
+                move_from_path: None,
             })
             .collect();
 
         let report = execute_sync(
-            &SyncRequest {
-                scan_id: scan.scan_id,
-                source: src.path().to_string_lossy().into_owned(),
-                destination: dst.path().to_string_lossy().into_owned(),
-                mode: SyncMode::SafeCopy,
-                use_trash: true,
+            &base_sync_request(
+                scan.scan_id,
+                src.path(),
+                dst.path(),
+                SyncMode::SafeCopy,
+                true,
+                false,
                 actions,
-            },
+            ),
             &cancel,
             |_| {},
         )
@@ -645,6 +1571,7 @@ mod tests {
                 mode: SyncMode::Mirror,
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
+                detect_moves: false,
             },
             &cancel,
             |_| {},
@@ -660,18 +1587,20 @@ mod tests {
                 action: SyncActionKind::DeleteDestOnly,
                 expected_src_size: None,
                 expected_src_mtime: None,
+                move_from_path: None,
             })
             .collect();
 
         let report = execute_sync(
-            &SyncRequest {
-                scan_id: scan.scan_id,
-                source: src.path().to_string_lossy().into_owned(),
-                destination: dst.path().to_string_lossy().into_owned(),
-                mode: SyncMode::Mirror,
-                use_trash: false,
+            &base_sync_request(
+                scan.scan_id,
+                src.path(),
+                dst.path(),
+                SyncMode::Mirror,
+                false,
+                false,
                 actions,
-            },
+            ),
             &cancel,
             |_| {},
         )
@@ -698,36 +1627,37 @@ mod tests {
                 mode: SyncMode::Mirror,
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
+                detect_moves: false,
             },
             &cancel,
             |_| {},
         )
         .unwrap();
 
-        // Simulate source file vanishing between scan and execute!
         fs::remove_file(src.path().join("doc.txt")).unwrap();
 
         let entry = &scan.entries[0];
         let report = execute_sync(
-            &SyncRequest {
-                scan_id: scan.scan_id,
-                source: src.path().to_string_lossy().into_owned(),
-                destination: dst.path().to_string_lossy().into_owned(),
-                mode: SyncMode::Mirror,
-                use_trash: false,
-                actions: vec![SyncActionItem {
+            &base_sync_request(
+                scan.scan_id,
+                src.path(),
+                dst.path(),
+                SyncMode::Mirror,
+                false,
+                false,
+                vec![SyncActionItem {
                     relative_path: entry.relative_path.clone(),
                     action: SyncActionKind::OverwriteModified,
                     expected_src_size: entry.src_size,
                     expected_src_mtime: entry.src_mtime,
+                    move_from_path: None,
                 }],
-            },
+            ),
             &cancel,
             |_| {},
         )
         .unwrap();
 
-        // Destination file MUST still exist and not be deleted!
         assert!(dst.path().join("doc.txt").exists());
         assert_eq!(fs::read(dst.path().join("doc.txt")).unwrap(), b"old");
         assert_eq!(report.deleted_count, 0);
@@ -743,14 +1673,372 @@ mod tests {
         fs::write(&src_file, vec![42u8; 512 * 1024]).unwrap();
 
         let cancel = AtomicBool::new(true);
-        let res = atomic_copy_file(&src_file, &dst.path().join("big.bin"), &cancel, &mut |_| {});
+        let res = atomic_copy_small_file(
+            &src_file,
+            &dst.path().join("big.bin"),
+            false,
+            &cancel,
+            &mut |_| {},
+        );
         assert!(matches!(res, Err(CoreError::Cancelled)));
         assert!(!dst.path().join(".brosync.big.bin.tmp").exists());
         assert!(!dst.path().join("big.bin").exists());
     }
 
     #[test]
+    fn verify_after_copy_confirms_blake3_integrity() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(src.path().join("verified.dat"), b"integrity check payload").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let scan = scan_and_diff(
+            &ScanRequest {
+                source: src.path().to_string_lossy().into_owned(),
+                destination: dst.path().to_string_lossy().into_owned(),
+                mode: SyncMode::SafeCopy,
+                compare_method: CompareMethod::FastMetadata,
+                ignore_patterns: vec![],
+                detect_moves: false,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        let e = &scan.entries[0];
+        let report = execute_sync(
+            &base_sync_request(
+                scan.scan_id,
+                src.path(),
+                dst.path(),
+                SyncMode::SafeCopy,
+                true,
+                true,
+                vec![SyncActionItem {
+                    relative_path: e.relative_path.clone(),
+                    action: SyncActionKind::CopyNew,
+                    expected_src_size: e.src_size,
+                    expected_src_mtime: e.src_mtime,
+                    move_from_path: None,
+                }],
+            ),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(report.copied_count, 1);
+        assert_eq!(report.verified_count, 1);
+        assert!(report.action_logs[0].verified);
+    }
+
+    #[test]
+    fn resumable_copy_resumes_from_verified_chunk_and_cleans_sidecar() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        // Create a 200 KB deterministic file; use 64 KB threshold & 64 KB chunk size
+        let payload: Vec<u8> = (0..(200 * 1024)).map(|i| (i % 251) as u8).collect();
+        let src_file = src.path().join("movie.mkv");
+        let dst_file = dst.path().join("movie.mkv");
+        fs::write(&src_file, &payload).unwrap();
+
+        // First attempt: cancel right after >= 128 KB (2 completed 64 KB chunks)
+        let cancel = AtomicBool::new(false);
+        let mut seen_bytes = 0u64;
+        let first_res = resumable_copy_large_file(
+            &src_file,
+            &dst_file,
+            64 * 1024,
+            true,
+            &cancel,
+            &mut |evt| {
+                if let CopyCallbackEvent::Chunk(n) = evt {
+                    seen_bytes += n;
+                    if seen_bytes >= 128 * 1024 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+        );
+        assert!(matches!(first_res, Err(CoreError::Cancelled)));
+        assert!(part_file_path(&dst_file).exists());
+        assert!(resume_sidecar_path(&dst_file).exists());
+
+        // Second attempt: resume cleanly and verify full BLAKE3 match
+        let cancel2 = AtomicBool::new(false);
+        let outcome = resumable_copy_large_file(
+            &src_file,
+            &dst_file,
+            64 * 1024,
+            true,
+            &cancel2,
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert!(outcome.resumed);
+        assert!(outcome.verified);
+        assert_eq!(fs::read(&dst_file).unwrap(), payload);
+        assert!(!part_file_path(&dst_file).exists());
+        assert!(!resume_sidecar_path(&dst_file).exists());
+    }
+
+    #[test]
+    fn resumable_copy_restarts_if_part_file_chunk_corrupted() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 199) as u8).collect();
+        let src_file = src.path().join("archive.tar");
+        let dst_file = dst.path().join("archive.tar");
+        fs::write(&src_file, &payload).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0u64;
+        let _ = resumable_copy_large_file(
+            &src_file,
+            &dst_file,
+            64 * 1024,
+            false,
+            &cancel,
+            &mut |evt| {
+                if let CopyCallbackEvent::Chunk(n) = evt {
+                    seen += n;
+                    if seen >= 64 * 1024 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+        );
+
+        // Corrupt a byte inside the first 64 KB chunk of .part
+        let part = part_file_path(&dst_file);
+        let mut bytes = fs::read(&part).unwrap();
+        bytes[100] ^= 0xFF;
+        fs::write(&part, bytes).unwrap();
+
+        let cancel2 = AtomicBool::new(false);
+        let outcome = resumable_copy_large_file(
+            &src_file,
+            &dst_file,
+            64 * 1024,
+            true,
+            &cancel2,
+            &mut |_| {},
+        )
+        .unwrap();
+
+        // Must have detected corruption and restarted from 0 (resumed == false)
+        assert!(!outcome.resumed);
+        assert!(outcome.verified);
+        assert_eq!(fs::read(&dst_file).unwrap(), payload);
+    }
+
+    #[test]
     fn blocks_protected_root_in_mirror_mode() {
         assert!(is_protected_mirror_root(Path::new("/")));
+    }
+
+    #[test]
+    fn executes_move_renamed_instantly_and_prunes_old_dir() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        fs::create_dir_all(src.path().join("Archive")).unwrap();
+        fs::write(src.path().join("Archive/video.mp4"), b"video-data-123456").unwrap();
+
+        fs::create_dir_all(dst.path().join("OldFolder")).unwrap();
+        fs::write(dst.path().join("OldFolder/video.mp4"), b"video-data-123456").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let scan = scan_and_diff(
+            &ScanRequest {
+                source: src.path().to_string_lossy().into_owned(),
+                destination: dst.path().to_string_lossy().into_owned(),
+                mode: SyncMode::Mirror,
+                compare_method: CompareMethod::FastMetadata,
+                ignore_patterns: vec![],
+                detect_moves: true,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(scan.summary.moved_count, 1);
+        let moved = &scan.entries[0];
+        let report = execute_sync(
+            &base_sync_request(
+                scan.scan_id,
+                src.path(),
+                dst.path(),
+                SyncMode::Mirror,
+                true,
+                false,
+                vec![SyncActionItem {
+                    relative_path: moved.relative_path.clone(),
+                    action: SyncActionKind::MoveRenamed,
+                    expected_src_size: moved.src_size,
+                    expected_src_mtime: moved.src_mtime,
+                    move_from_path: moved.moved_from.clone(),
+                }],
+            ),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(report.moved_count, 1);
+        assert_eq!(report.copied_count, 0);
+        assert!(dst.path().join("Archive/video.mp4").exists());
+        assert!(!dst.path().join("OldFolder").exists());
+    }
+
+    #[test]
+    fn archives_modified_and_deleted_files_before_overwrite() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        fs::write(src.path().join("report.txt"), b"v2-longer-report").unwrap();
+        fs::write(dst.path().join("report.txt"), b"v1").unwrap();
+        fs::write(dst.path().join("removed.txt"), b"deleted-old").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let scan = scan_and_diff(
+            &ScanRequest {
+                source: src.path().to_string_lossy().into_owned(),
+                destination: dst.path().to_string_lossy().into_owned(),
+                mode: SyncMode::Mirror,
+                compare_method: CompareMethod::FastMetadata,
+                ignore_patterns: vec![],
+                detect_moves: false,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        let actions: Vec<SyncActionItem> = scan
+            .entries
+            .iter()
+            .map(|e| SyncActionItem {
+                relative_path: e.relative_path.clone(),
+                action: match e.status {
+                    DiffStatus::Modified => SyncActionKind::OverwriteModified,
+                    DiffStatus::DestinationOnly => SyncActionKind::DeleteDestOnly,
+                    _ => SyncActionKind::CopyNew,
+                },
+                expected_src_size: e.src_size,
+                expected_src_mtime: e.src_mtime,
+                move_from_path: None,
+            })
+            .collect();
+
+        let mut req = base_sync_request(
+            scan.scan_id,
+            src.path(),
+            dst.path(),
+            SyncMode::Mirror,
+            false,
+            false,
+            actions,
+        );
+        req.archive_before_overwrite = true;
+
+        let report = execute_sync(&req, &cancel, |_| {}).unwrap();
+        assert_eq!(report.updated_count, 1);
+        assert_eq!(report.deleted_count, 1);
+        assert_eq!(report.archived_count, 2);
+        assert_eq!(
+            fs::read(dst.path().join("report.txt")).unwrap(),
+            b"v2-longer-report"
+        );
+        assert!(!dst.path().join("removed.txt").exists());
+
+        let archived = crate::versioning::list_archived_versions(dst.path()).unwrap();
+        assert_eq!(archived.len(), 2);
+    }
+
+    #[test]
+    fn encrypted_sync_creates_vault_files_and_decrypts_back() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        let restore_dir = tempdir().unwrap();
+
+        fs::write(src.path().join("keys.txt"), b"top-secret-key-material").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut req = base_sync_request(
+            "enc-1".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            vec![SyncActionItem {
+                relative_path: "keys.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: Some(23),
+                expected_src_mtime: None,
+                move_from_path: None,
+            }],
+        );
+        req.encrypt_passphrase = Some("vault-pass-2026".to_string());
+
+        let report = execute_sync(&req, &cancel, |_| {}).unwrap();
+        assert_eq!(report.copied_count, 1);
+        assert_eq!(report.encrypted_count, 1);
+
+        let enc_file = dst.path().join("keys.txt.brosync.enc");
+        assert!(enc_file.exists());
+        assert!(!dst.path().join("keys.txt").exists());
+        assert_ne!(fs::read(&enc_file).unwrap(), b"top-secret-key-material");
+
+        let restored_n =
+            crate::crypto::decrypt_path(dst.path(), restore_dir.path(), "vault-pass-2026").unwrap();
+        assert_eq!(restored_n, 1);
+        assert_eq!(
+            fs::read(restore_dir.path().join("keys.txt")).unwrap(),
+            b"top-secret-key-material"
+        );
+    }
+
+    #[test]
+    fn parallel_ssd_workers_copy_multiple_files_safely() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        let mut actions = Vec::new();
+        for i in 0..12 {
+            let name = format!("item_{i}.txt");
+            fs::write(src.path().join(&name), format!("payload-{i}")).unwrap();
+            actions.push(SyncActionItem {
+                relative_path: name,
+                action: SyncActionKind::CopyNew,
+                expected_src_size: None,
+                expected_src_mtime: None,
+                move_from_path: None,
+            });
+        }
+
+        let cancel = AtomicBool::new(false);
+        let mut req = base_sync_request(
+            "par-1".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            true,
+            actions,
+        );
+        req.parallel_workers = Some(3);
+
+        let report = execute_sync(&req, &cancel, |_| {}).unwrap();
+        assert_eq!(report.copied_count, 12);
+        assert_eq!(report.verified_count, 12);
+        assert!(report.failed_items.is_empty());
+        assert_eq!(fs::read_to_string(dst.path().join("item_7.txt")).unwrap(), "payload-7");
     }
 }

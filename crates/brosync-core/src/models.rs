@@ -21,6 +21,10 @@ pub enum CoreError {
         #[source]
         source: globset::Error,
     },
+    #[error("Post-copy verification failed (BLAKE3 checksum mismatch): {0}")]
+    VerificationFailed(String),
+    #[error("Database error: {0}")]
+    Database(String),
     #[error("Filesystem error: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -34,6 +38,7 @@ pub enum DiffStatus {
     Modified,
     Identical,
     DestinationOnly,
+    Moved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,13 +69,17 @@ pub enum SyncActionKind {
     CopyNew,
     OverwriteModified,
     DeleteDestOnly,
+    MoveRenamed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncStage {
+    Moving,
     Deleting,
     Copying,
+    Verifying,
+    Archiving,
     Flushing,
 }
 
@@ -80,6 +89,7 @@ pub enum ScanPhase {
     ScanningSource,
     ScanningDestination,
     Hashing,
+    DetectingMoves,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +123,8 @@ pub struct DiffEntry {
     pub dst_mtime: Option<i64>,
     pub default_selected: bool,
     pub compatibility_issue: Option<String>,
+    #[serde(default)]
+    pub moved_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -126,10 +138,18 @@ pub struct DiffSummary {
     pub identical_bytes: u64,
     pub dest_only_count: usize,
     pub dest_only_bytes: u64,
+    #[serde(default)]
+    pub moved_count: usize,
+    #[serde(default)]
+    pub moved_bytes: u64,
     pub transfer_bytes: u64,
     pub required_free_bytes: u64,
     pub scan_duration_ms: u64,
     pub warning_count: usize,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +160,8 @@ pub struct ScanRequest {
     pub mode: SyncMode,
     pub compare_method: CompareMethod,
     pub ignore_patterns: Vec<String>,
+    #[serde(default = "default_true")]
+    pub detect_moves: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +193,26 @@ pub struct SyncActionItem {
     pub action: SyncActionKind,
     pub expected_src_size: Option<u64>,
     pub expected_src_mtime: Option<i64>,
+    #[serde(default)]
+    pub move_from_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveRetentionPolicy {
+    pub max_versions_per_file: Option<usize>,
+    pub max_age_days: Option<u64>,
+    pub max_total_bytes: Option<u64>,
+}
+
+impl Default for ArchiveRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_versions_per_file: Some(5),
+            max_age_days: Some(30),
+            max_total_bytes: Some(10 * 1024 * 1024 * 1024), // 10 GiB
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +223,24 @@ pub struct SyncRequest {
     pub destination: String,
     pub mode: SyncMode,
     pub use_trash: bool,
+    #[serde(default)]
+    pub verify_after_copy: bool,
+    #[serde(default)]
+    pub archive_before_overwrite: bool,
+    #[serde(default)]
+    pub archive_retention: Option<ArchiveRetentionPolicy>,
+    #[serde(default)]
+    pub max_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    pub parallel_workers: Option<usize>,
+    #[serde(default)]
+    pub encrypt_passphrase: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    #[serde(default)]
+    pub compare_method: Option<CompareMethod>,
     pub actions: Vec<SyncActionItem>,
 }
 
@@ -203,6 +263,29 @@ pub struct FailedItem {
     pub error: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionLogOutcome {
+    Copied,
+    Updated,
+    Resumed,
+    Moved,
+    Deleted,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionLogItem {
+    pub relative_path: String,
+    pub action: SyncActionKind,
+    pub outcome: ActionLogOutcome,
+    pub bytes: u64,
+    pub verified: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {
@@ -210,11 +293,23 @@ pub struct SyncReport {
     pub updated_count: usize,
     pub deleted_count: usize,
     pub skipped_count: usize,
+    #[serde(default)]
+    pub moved_count: usize,
+    #[serde(default)]
+    pub archived_count: usize,
+    #[serde(default)]
+    pub encrypted_count: usize,
+    #[serde(default)]
+    pub resumed_count: usize,
+    #[serde(default)]
+    pub verified_count: usize,
     pub bytes_transferred: u64,
     pub duration_ms: u64,
     pub cancelled: bool,
     pub aborted_reason: Option<String>,
     pub failed_items: Vec<FailedItem>,
+    #[serde(default)]
+    pub action_logs: Vec<ActionLogItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +322,12 @@ pub struct DriveInfo {
     pub free_bytes: u64,
     pub is_removable: bool,
     pub kind: DeviceKind,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+    #[serde(default)]
+    pub is_rotational: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,4 +336,123 @@ pub struct DiskSpace {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub fs_type: String,
+}
+
+// ============================================================
+// Phase 2: Saved Backup Profiles & Sync History
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupProfile {
+    pub id: String,
+    pub name: String,
+    pub source_path: String,
+    pub target_drive_uuid: Option<String>,
+    pub target_drive_label: Option<String>,
+    pub target_relative_dir: String,
+    pub fallback_dest_path: String,
+    pub sync_mode: SyncMode,
+    pub compare_method: CompareMethod,
+    pub ignore_patterns: Vec<String>,
+    pub use_trash: bool,
+    pub verify_after_copy: bool,
+    pub auto_prompt_on_connect: bool,
+    pub last_synced_at: Option<i64>,
+    #[serde(default)]
+    pub archive_before_overwrite: bool,
+    #[serde(default = "default_true")]
+    pub detect_moves: bool,
+    #[serde(default)]
+    pub max_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    pub auto_sync_interval_hours: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedProfile {
+    pub profile: BackupProfile,
+    pub resolved_dest_path: String,
+    pub drive_online: bool,
+    pub matched_drive_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncHistoryEntry {
+    pub id: String,
+    pub timestamp: i64,
+    pub profile_id: Option<String>,
+    pub profile_name: Option<String>,
+    pub source: String,
+    pub destination: String,
+    pub mode: SyncMode,
+    pub compare_method: CompareMethod,
+    pub verify_after_copy: bool,
+    pub report: SyncReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotplugProfileNotification {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub drive_name: String,
+    pub resolved_dest_path: String,
+    pub pending_files: usize,
+    pub pending_bytes: u64,
+}
+
+// ============================================================
+// Phase 3: Archive Versioning & Offline Drive Catalog (SQLite)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedVersion {
+    pub snapshot_id: String,
+    pub relative_path: String,
+    pub file_name: String,
+    pub archive_file_path: String,
+    pub size_bytes: u64,
+    pub mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogDriveRecord {
+    pub uuid: String,
+    pub label: String,
+    pub serial: Option<String>,
+    pub fs_type: String,
+    pub total_bytes: u64,
+    pub last_free_bytes: u64,
+    pub last_seen_at: i64,
+    pub file_count: usize,
+    pub indexed_bytes: u64,
+    pub is_online: bool,
+    pub current_mount_point: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSearchHit {
+    pub drive_uuid: String,
+    pub drive_label: String,
+    pub drive_online: bool,
+    pub root_subpath: String,
+    pub relative_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub mtime: i64,
+    pub indexed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossDriveDuplicateGroup {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub locations: Vec<CatalogSearchHit>,
 }

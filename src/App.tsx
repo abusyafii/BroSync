@@ -2,30 +2,50 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArchiveRestore,
+  Bell,
+  Bookmark,
+  Database,
+  History,
   Loader2,
   ScanSearch,
   Settings,
   ShieldCheck,
   Smartphone,
+  X,
   XCircle,
 } from "lucide-react";
+import { ArchiveModal } from "./components/ArchiveModal";
 import { BroSyncLogo } from "./components/BroSyncLogo";
+import { CatalogModal } from "./components/CatalogModal";
 import { DiffTreeView } from "./components/DiffTreeView";
+import { HistoryModal } from "./components/HistoryModal";
 import { MirrorConfirmModal } from "./components/MirrorConfirmModal";
 import { PathSelectorBar } from "./components/PathSelectorBar";
+import { ProfilesModal } from "./components/ProfilesModal";
 import { ProgressModal } from "./components/ProgressModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { SummaryStrip } from "./components/SummaryStrip";
 import { SyncFooterBar } from "./components/SyncFooterBar";
-import { loadPreferences, savePreferences } from "./lib/storage";
 import { formatBytes } from "./lib/format";
+import { loadPreferences, savePreferences } from "./lib/storage";
 import {
   cancelOperation,
+  clearHistory,
+  deleteProfile,
   executeSync,
+  exportHistoryReport,
   getDefaultIgnorePatterns,
+  getLogsPath,
   isTauriRuntime,
+  listHistory,
   listMountedDrives,
+  listProfiles,
+  onDrivesChanged,
+  onProfileDriveConnected,
+  pickExportPath,
   pickFolder,
+  saveProfile,
   scanAndDiff,
 } from "./lib/tauri";
 import {
@@ -36,19 +56,23 @@ import {
   type TriState,
 } from "./lib/tree";
 import type {
+  BackupProfile,
   CompareMethod,
   DiffEntry,
   DiffStatus,
   DriveInfo,
+  HotplugProfileNotification,
+  ResolvedProfile,
   ScanProgressEvent,
   ScanResult,
   SyncActionItem,
+  SyncHistoryEntry,
   SyncMode,
   SyncProgressEvent,
   SyncReport,
 } from "./types/brosync";
 
-const ALL_STATUSES: DiffStatus[] = ["new", "modified", "identical", "destinationOnly"];
+const ALL_STATUSES: DiffStatus[] = ["new", "modified", "moved", "identical", "destinationOnly"];
 
 export default function App() {
   const initialPrefs = useMemo(() => loadPreferences(), []);
@@ -62,9 +86,31 @@ export default function App() {
   );
   const [defaultIgnorePatterns, setDefaultIgnorePatterns] = useState<string[]>([]);
   const [useTrash, setUseTrash] = useState(initialPrefs.useTrash);
+  const [verifyAfterCopy, setVerifyAfterCopy] = useState(initialPrefs.verifyAfterCopy);
+  const [detectMoves, setDetectMoves] = useState(initialPrefs.detectMoves);
+  const [archiveBeforeOverwrite, setArchiveBeforeOverwrite] = useState(
+    initialPrefs.archiveBeforeOverwrite,
+  );
+  const [archiveMaxVersions, setArchiveMaxVersions] = useState(initialPrefs.archiveMaxVersions);
+  const [archiveMaxAgeDays, setArchiveMaxAgeDays] = useState(initialPrefs.archiveMaxAgeDays);
+  const [archiveMaxGb, setArchiveMaxGb] = useState(initialPrefs.archiveMaxGb);
+  const [throttleMbPerSec, setThrottleMbPerSec] = useState(initialPrefs.throttleMbPerSec);
+  const [parallelWorkers, setParallelWorkers] = useState(initialPrefs.parallelWorkers);
+  const [encryptPassphrase, setEncryptPassphrase] = useState("");
+  const [logsPath, setLogsPath] = useState("~/.local/share/brosync/logs/brosync.log");
 
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [loadingDrives, setLoadingDrives] = useState(false);
+
+  // Phase 2 & 3 Modals
+  const [profiles, setProfiles] = useState<ResolvedProfile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<ResolvedProfile | null>(null);
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<SyncHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [hotplugNotice, setHotplugNotice] = useState<HotplugProfileNotification | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -73,7 +119,7 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [activeStatuses, setActiveStatuses] = useState<Set<DiffStatus>>(
-    () => new Set<DiffStatus>(["new", "modified", "destinationOnly"]),
+    () => new Set<DiffStatus>(["new", "modified", "moved", "destinationOnly"]),
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
@@ -85,7 +131,6 @@ export default function App() {
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
 
-  // Persist user preferences in localStorage
   useEffect(() => {
     savePreferences({
       sourcePath,
@@ -94,8 +139,31 @@ export default function App() {
       compareMethod,
       customIgnorePatterns,
       useTrash,
+      verifyAfterCopy,
+      detectMoves,
+      archiveBeforeOverwrite,
+      archiveMaxVersions,
+      archiveMaxAgeDays,
+      archiveMaxGb,
+      throttleMbPerSec,
+      parallelWorkers,
     });
-  }, [sourcePath, destPath, syncMode, compareMethod, customIgnorePatterns, useTrash]);
+  }, [
+    sourcePath,
+    destPath,
+    syncMode,
+    compareMethod,
+    customIgnorePatterns,
+    useTrash,
+    verifyAfterCopy,
+    detectMoves,
+    archiveBeforeOverwrite,
+    archiveMaxVersions,
+    archiveMaxAgeDays,
+    archiveMaxGb,
+    throttleMbPerSec,
+    parallelWorkers,
+  ]);
 
   const refreshDrives = useCallback(async () => {
     setLoadingDrives(true);
@@ -109,10 +177,53 @@ export default function App() {
     }
   }, []);
 
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const list = await listProfiles();
+      setProfiles(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const list = await listHistory();
+      setHistoryEntries(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     void refreshDrives();
+    void refreshProfiles();
+    void refreshHistory();
     void getDefaultIgnorePatterns().then(setDefaultIgnorePatterns);
-  }, [refreshDrives]);
+    void getLogsPath().then(setLogsPath);
+
+    let unlistenDrives: (() => void) | undefined;
+    let unlistenHotplug: (() => void) | undefined;
+
+    void onDrivesChanged((nextDrives) => {
+      setDrives(nextDrives);
+      void refreshProfiles();
+    }).then((fn) => {
+      unlistenDrives = fn;
+    });
+
+    void onProfileDriveConnected((notice) => {
+      setHotplugNotice(notice);
+      void refreshProfiles();
+    }).then((fn) => {
+      unlistenHotplug = fn;
+    });
+
+    return () => {
+      unlistenDrives?.();
+      unlistenHotplug?.();
+    };
+  }, [refreshDrives, refreshProfiles, refreshHistory]);
 
   const handleSyncModeChange = (nextMode: SyncMode) => {
     setSyncMode(nextMode);
@@ -121,11 +232,8 @@ export default function App() {
       const next = new Set(prev);
       for (const entry of scanResult.entries) {
         if (entry.status === "destinationOnly") {
-          if (nextMode === "mirror") {
-            next.add(entry.relativePath);
-          } else {
-            next.delete(entry.relativePath);
-          }
+          if (nextMode === "mirror") next.add(entry.relativePath);
+          else next.delete(entry.relativePath);
         }
       }
       return next;
@@ -136,6 +244,7 @@ export default function App() {
     const picked = await pickFolder("Select Source Folder", sourcePath);
     if (picked) {
       setSourcePath(picked);
+      setActiveProfile(null);
       setScanResult(null);
     }
   };
@@ -144,6 +253,7 @@ export default function App() {
     const picked = await pickFolder("Select Destination Folder", destPath);
     if (picked) {
       setDestPath(picked);
+      setActiveProfile(null);
       setScanResult(null);
     }
   };
@@ -151,70 +261,177 @@ export default function App() {
   const handleSwapPaths = () => {
     setSourcePath(destPath);
     setDestPath(sourcePath);
+    setActiveProfile(null);
     setScanResult(null);
   };
 
-  const handleScan = useCallback(async () => {
-    if (!sourcePath.trim() || !destPath.trim()) return;
-    if (!isTauriRuntime()) {
-      setErrorBanner(
-        "BroSync requires the Tauri desktop runtime to access local filesystems. Run `npm run tauri dev` on Linux.",
-      );
-      return;
-    }
-
-    setErrorBanner(null);
-    setIsScanning(true);
-    setScanProgress(null);
-
-    try {
-      const result = await scanAndDiff(
-        {
-          source: sourcePath.trim(),
-          destination: destPath.trim(),
-          mode: syncMode,
-          compareMethod,
-          ignorePatterns: customIgnorePatterns,
-        },
-        (evt) => setScanProgress(evt),
-      );
-
-      setScanResult(result);
-
-      const initialSelected = new Set<string>();
-      for (const entry of result.entries) {
-        if (entry.defaultSelected) {
-          initialSelected.add(entry.relativePath);
-        }
+  const runScanWithParams = useCallback(
+    async (params: {
+      source: string;
+      destination: string;
+      mode: SyncMode;
+      compare: CompareMethod;
+      ignore: string[];
+      moves: boolean;
+    }) => {
+      if (!params.source.trim() || !params.destination.trim()) return;
+      if (!isTauriRuntime()) {
+        setErrorBanner(
+          "BroSync requires the Tauri desktop runtime to access local filesystems. Run `npm run tauri dev` on Linux.",
+        );
+        return;
       }
-      setSelectedPaths(initialSelected);
 
-      const hasDiffs =
-        result.summary.newCount > 0 ||
-        result.summary.modifiedCount > 0 ||
-        result.summary.destOnlyCount > 0;
-      setActiveStatuses(
-        new Set<DiffStatus>(
-          hasDiffs ? ["new", "modified", "destinationOnly"] : ALL_STATUSES,
-        ),
-      );
+      setErrorBanner(null);
+      setIsScanning(true);
+      setScanProgress(null);
 
-      const tree = buildDiffTree(result.entries, syncMode);
-      const topLevelFolders = Array.from(tree.folders.values()).map((f) => f.id);
-      setExpandedFolders(new Set(topLevelFolders));
-    } catch (err) {
-      setErrorBanner(typeof err === "string" ? err : String(err));
-    } finally {
-      setIsScanning(false);
+      try {
+        const result = await scanAndDiff(
+          {
+            source: params.source.trim(),
+            destination: params.destination.trim(),
+            mode: params.mode,
+            compareMethod: params.compare,
+            ignorePatterns: params.ignore,
+            detectMoves: params.moves,
+          },
+          (evt) => setScanProgress(evt),
+        );
+
+        setScanResult(result);
+
+        const initialSelected = new Set<string>();
+        for (const entry of result.entries) {
+          if (entry.defaultSelected) {
+            initialSelected.add(entry.relativePath);
+          }
+        }
+        setSelectedPaths(initialSelected);
+
+        const hasDiffs =
+          result.summary.newCount > 0 ||
+          result.summary.modifiedCount > 0 ||
+          result.summary.movedCount > 0 ||
+          result.summary.destOnlyCount > 0;
+        setActiveStatuses(
+          new Set<DiffStatus>(
+            hasDiffs ? ["new", "modified", "moved", "destinationOnly"] : ALL_STATUSES,
+          ),
+        );
+
+        const tree = buildDiffTree(result.entries, params.mode);
+        const topLevelFolders = Array.from(tree.folders.values()).map((f) => f.id);
+        setExpandedFolders(new Set(topLevelFolders));
+      } catch (err) {
+        setErrorBanner(typeof err === "string" ? err : String(err));
+      } finally {
+        setIsScanning(false);
+      }
+    },
+    [],
+  );
+
+  const handleScan = useCallback(() => {
+    void runScanWithParams({
+      source: sourcePath,
+      destination: destPath,
+      mode: syncMode,
+      compare: compareMethod,
+      ignore: customIgnorePatterns,
+      moves: detectMoves,
+    });
+  }, [
+    runScanWithParams,
+    sourcePath,
+    destPath,
+    syncMode,
+    compareMethod,
+    customIgnorePatterns,
+    detectMoves,
+  ]);
+
+  const handleLoadProfile = (resolved: ResolvedProfile, autoScan: boolean) => {
+    const p = resolved.profile;
+    setActiveProfile(resolved);
+    setSourcePath(p.sourcePath);
+    setDestPath(resolved.resolvedDestPath);
+    setSyncMode(p.syncMode);
+    setCompareMethod(p.compareMethod);
+    setCustomIgnorePatterns(p.ignorePatterns);
+    setUseTrash(p.useTrash);
+    setVerifyAfterCopy(p.verifyAfterCopy);
+    setArchiveBeforeOverwrite(p.archiveBeforeOverwrite);
+    setDetectMoves(p.detectMoves);
+    if (p.maxBytesPerSec) {
+      setThrottleMbPerSec(Math.round(p.maxBytesPerSec / (1024 * 1024)));
     }
-  }, [sourcePath, destPath, syncMode, compareMethod, customIgnorePatterns]);
+    setScanResult(null);
+    setProfilesOpen(false);
+    setHotplugNotice(null);
+
+    if (autoScan) {
+      void runScanWithParams({
+        source: p.sourcePath,
+        destination: resolved.resolvedDestPath,
+        mode: p.syncMode,
+        compare: p.compareMethod,
+        ignore: p.ignorePatterns,
+        moves: p.detectMoves,
+      });
+    }
+  };
+
+  const handleSaveProfile = async (profile: BackupProfile) => {
+    const saved = await saveProfile(profile);
+    await refreshProfiles();
+    setActiveProfile(saved);
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    await deleteProfile(id);
+    if (activeProfile?.profile.id === id) {
+      setActiveProfile(null);
+    }
+    await refreshProfiles();
+  };
+
+  const handleHotplugOpen = () => {
+    if (!hotplugNotice) return;
+    const matched = profiles.find((p) => p.profile.id === hotplugNotice.profileId);
+    if (matched) {
+      handleLoadProfile(matched, true);
+    } else {
+      setHotplugNotice(null);
+      setProfilesOpen(true);
+    }
+  };
+
+  const handleExportHistory = async (
+    entry: SyncHistoryEntry,
+    format: "json" | "csv" | "txt",
+  ) => {
+    const safeName = `brosync-report-${entry.id}.${format}`;
+    const targetPath = await pickExportPath(safeName, format);
+    if (!targetPath) return;
+    await exportHistoryReport(entry.id, format, targetPath);
+  };
+
+  const handleClearHistory = async () => {
+    await clearHistory();
+    await refreshHistory();
+  };
 
   const filteredEntries = useMemo<DiffEntry[]>(() => {
     if (!scanResult) return [];
     const q = searchQuery.trim().toLowerCase();
     return scanResult.entries.filter((e) => {
       if (!activeStatuses.has(e.status)) return false;
-      if (q && !e.relativePath.toLowerCase().includes(q)) return false;
+      if (q) {
+        const matchPath = e.relativePath.toLowerCase().includes(q);
+        const matchOld = e.movedFrom?.toLowerCase().includes(q) ?? false;
+        if (!matchPath && !matchOld) return false;
+      }
       return true;
     });
   }, [scanResult, activeStatuses, searchQuery]);
@@ -233,6 +450,7 @@ export default function App() {
     if (!scanResult) {
       return {
         copyCount: 0,
+        moveCount: 0,
         deleteCount: 0,
         deleteBytes: 0,
         transferBytes: 0,
@@ -242,6 +460,7 @@ export default function App() {
     }
 
     let copyCount = 0;
+    let moveCount = 0;
     let deleteCount = 0;
     let deleteBytes = 0;
     let transferBytes = 0;
@@ -254,7 +473,16 @@ export default function App() {
         continue;
       }
 
-      if (entry.status === "new") {
+      if (entry.status === "moved" && entry.movedFrom) {
+        moveCount += 1;
+        actions.push({
+          relativePath: entry.relativePath,
+          action: "moveRenamed",
+          expectedSrcSize: entry.srcSize,
+          expectedSrcMtime: entry.srcMtime,
+          moveFromPath: entry.movedFrom,
+        });
+      } else if (entry.status === "new") {
         const sz = entry.srcSize ?? 0;
         copyCount += 1;
         transferBytes += sz;
@@ -264,6 +492,7 @@ export default function App() {
           action: "copyNew",
           expectedSrcSize: entry.srcSize,
           expectedSrcMtime: entry.srcMtime,
+          moveFromPath: null,
         });
       } else if (entry.status === "modified") {
         const srcSz = entry.srcSize ?? 0;
@@ -277,12 +506,13 @@ export default function App() {
           action: "overwriteModified",
           expectedSrcSize: entry.srcSize,
           expectedSrcMtime: entry.srcMtime,
+          moveFromPath: null,
         });
       } else if (entry.status === "destinationOnly" && syncMode === "mirror") {
         const dstSz = entry.dstSize ?? 0;
         deleteCount += 1;
         deleteBytes += dstSz;
-        if (!useTrash) {
+        if (!useTrash && !archiveBeforeOverwrite) {
           netDelta -= dstSz;
         }
         actions.push({
@@ -290,6 +520,7 @@ export default function App() {
           action: "deleteDestOnly",
           expectedSrcSize: null,
           expectedSrcMtime: null,
+          moveFromPath: null,
         });
       }
     }
@@ -297,13 +528,14 @@ export default function App() {
     const requiredFreeBytes = Math.max(0, netDelta) + maxOverwriteSize;
     return {
       copyCount,
+      moveCount,
       deleteCount,
       deleteBytes,
       transferBytes,
       requiredFreeBytes,
       actions,
     };
-  }, [scanResult, selectedPaths, syncMode, useTrash]);
+  }, [scanResult, selectedPaths, syncMode, useTrash, archiveBeforeOverwrite]);
 
   const runSyncWithActions = async (actions: SyncActionItem[]) => {
     if (!scanResult || actions.length === 0) return;
@@ -323,6 +555,19 @@ export default function App() {
           destination: destPath.trim(),
           mode: syncMode,
           useTrash,
+          verifyAfterCopy,
+          archiveBeforeOverwrite,
+          archiveRetention: {
+            maxVersionsPerFile: archiveMaxVersions,
+            maxAgeDays: archiveMaxAgeDays,
+            maxTotalBytes: archiveMaxGb * 1024 * 1024 * 1024,
+          },
+          maxBytesPerSec: throttleMbPerSec > 0 ? throttleMbPerSec * 1024 * 1024 : null,
+          parallelWorkers: parallelWorkers > 0 ? parallelWorkers : null,
+          encryptPassphrase: encryptPassphrase.trim() ? encryptPassphrase : null,
+          profileId: activeProfile?.profile.id ?? null,
+          profileName: activeProfile?.profile.name ?? null,
+          compareMethod,
           actions,
         },
         (evt) => setSyncProgress(evt),
@@ -334,6 +579,8 @@ export default function App() {
     } finally {
       setIsSyncing(false);
       void refreshDrives();
+      void refreshProfiles();
+      void refreshHistory();
     }
   };
 
@@ -420,17 +667,25 @@ export default function App() {
         ? "Dest"
         : scanProgress?.phase === "hashing"
           ? "BLAKE3"
-          : "Scanning";
+          : scanProgress?.phase === "detectingMoves"
+            ? "Moves"
+            : "Scanning";
 
   const statusBarState = isSyncing
     ? {
         dot: "bg-amber-400 animate-pulse",
         text:
-          syncProgress?.stage === "flushing"
-            ? "Flushing OS buffers to drive..."
-            : syncProgress?.stage === "deleting"
-              ? `Removing orphans (${syncProgress.completedFiles}/${syncProgress.totalFiles})`
-              : `Syncing (${syncProgress?.completedFiles ?? 0}/${syncProgress?.totalFiles ?? 0})`,
+          syncProgress?.stage === "moving"
+            ? "Renaming moved files..."
+            : syncProgress?.stage === "archiving"
+              ? "Archiving previous version..."
+              : syncProgress?.stage === "flushing"
+                ? "Flushing OS buffers to drive..."
+                : syncProgress?.stage === "verifying"
+                  ? "Verifying BLAKE3 checksum..."
+                  : syncProgress?.stage === "deleting"
+                    ? `Removing orphans (${syncProgress.completedFiles}/${syncProgress.totalFiles})`
+                    : `Syncing (${syncProgress?.completedFiles ?? 0}/${syncProgress?.totalFiles ?? 0})`,
       }
     : isScanning
       ? {
@@ -448,12 +703,26 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col bg-[#0D0D0D] text-neutral-100">
-      {/* Header: Logo Top-Left · Safe Copy / Mirror Center · Scan + Settings Right */}
+      {/* Header: Logo Top-Left · Safe Copy / Mirror Center · Scan, Catalog, Archive, Profiles, History, Settings Right */}
       <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-neutral-800/90 bg-[#141414] px-4 py-2.5">
-        {/* Left: Logo + Brand Name */}
-        <div className="flex items-center gap-2.5">
-          <BroSyncLogo className="h-7 w-7" />
+        {/* Left: Logo + Brand Name + Active Profile Pill */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <BroSyncLogo className="h-7 w-7 shrink-0" />
           <h1 className="text-[15px] font-bold tracking-tight text-white">BroSync</h1>
+          {activeProfile && (
+            <span className="inline-flex max-w-[170px] items-center gap-1 rounded-md border border-neutral-800 bg-[#1A1A1A] px-2 py-0.5 text-[11px] text-neutral-300">
+              <Bookmark className="h-3 w-3 shrink-0 text-emerald-400" />
+              <span className="truncate">{activeProfile.profile.name}</span>
+              <button
+                type="button"
+                onClick={() => setActiveProfile(null)}
+                title="Detach active profile"
+                className="ml-0.5 text-neutral-500 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
         </div>
 
         {/* Center: Mode Toggle (Green Safe Copy / Red Mirror) + Compare Pill */}
@@ -470,7 +739,9 @@ export default function App() {
               }`}
             >
               <ShieldCheck
-                className={`h-3.5 w-3.5 ${syncMode === "safeCopy" ? "text-white" : "text-emerald-500/80"}`}
+                className={`h-3.5 w-3.5 ${
+                  syncMode === "safeCopy" ? "text-white" : "text-emerald-500/80"
+                }`}
               />
               Safe Copy
             </button>
@@ -485,7 +756,9 @@ export default function App() {
               }`}
             >
               <AlertTriangle
-                className={`h-3.5 w-3.5 ${syncMode === "mirror" ? "text-white" : "text-rose-500/80"}`}
+                className={`h-3.5 w-3.5 ${
+                  syncMode === "mirror" ? "text-white" : "text-rose-500/80"
+                }`}
               />
               Mirror
             </button>
@@ -495,18 +768,18 @@ export default function App() {
             type="button"
             disabled={busy}
             onClick={() => setSettingsOpen(true)}
-            title="Change comparison method and ignore rules in Settings"
+            title="Configure compare method, move detection, archive, and ignore rules"
             className="rounded-md border border-neutral-800 bg-[#1A1A1A] px-2.5 py-1 text-[11px] font-medium text-neutral-300 hover:border-neutral-700 hover:text-white disabled:opacity-50"
           >
             {compareBadgeLabel}
-            {customIgnorePatterns.length > 0 && ` · +${customIgnorePatterns.length} ignore`}
+            {archiveBeforeOverwrite && " · Archive"}
           </button>
         </div>
 
-        {/* Right: Scan Action + Settings Button */}
-        <div className="flex items-center justify-end gap-2">
+        {/* Right: Scan + Catalog + Archive + Profiles + History + Settings */}
+        <div className="flex items-center justify-end gap-1.5">
           {isScanning && scanProgress && (
-            <div className="flex max-w-[180px] items-center gap-1.5 text-xs text-neutral-300">
+            <div className="mr-1 flex max-w-[140px] items-center gap-1.5 text-xs text-neutral-300">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-neutral-200" />
               <span className="truncate">
                 {scanPhaseLabel}: <strong>{scanProgress.filesScanned.toLocaleString()}</strong>
@@ -527,13 +800,68 @@ export default function App() {
             <button
               type="button"
               disabled={!canScan || busy}
-              onClick={() => void handleScan()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
+              onClick={handleScan}
+              className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
             >
               <ScanSearch className="h-3.5 w-3.5" />
               Scan &amp; Compare
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setCatalogOpen(true)}
+            title="Offline Drive Catalog & Cross-Drive Duplicate Finder"
+            aria-label="Open Drive Catalog"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+          >
+            <Database className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setArchiveOpen(true)}
+            title="Version Archive (_BroSync_Archive) & Restore"
+            aria-label="Open Archive Versions"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+          >
+            <ArchiveRestore className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void refreshProfiles();
+              setProfilesOpen(true);
+            }}
+            title="Saved Backup Profiles"
+            aria-label="Open Saved Profiles"
+            className="relative flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+          >
+            <Bookmark className="h-4 w-4" />
+            {profiles.length > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-950">
+                {profiles.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void refreshHistory();
+              setHistoryOpen(true);
+            }}
+            title="Backup History & Exportable Reports"
+            aria-label="Open Backup History"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+          >
+            <History className="h-4 w-4" />
+          </button>
 
           <button
             type="button"
@@ -548,14 +876,51 @@ export default function App() {
         </div>
       </header>
 
+      {/* Hotplug Profile Auto-Detected Banner */}
+      {hotplugNotice && (
+        <div className="flex items-center justify-between gap-3 border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-100">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>
+              Drive <strong>{hotplugNotice.driveName}</strong> connected — profile{" "}
+              <strong>{hotplugNotice.profileName}</strong>
+              {hotplugNotice.pendingFiles > 0
+                ? ` has ${hotplugNotice.pendingFiles.toLocaleString()} files (${formatBytes(hotplugNotice.pendingBytes)}) ready to back up.`
+                : " is online and ready to review."}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleHotplugOpen}
+              className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+            >
+              Load &amp; Scan
+            </button>
+            <button
+              type="button"
+              onClick={() => setHotplugNotice(null)}
+              className="text-emerald-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Contextual Banners */}
       {syncMode === "mirror" && (
         <div className="flex items-center gap-2 border-b border-rose-500/25 bg-rose-500/10 px-4 py-1.5 text-xs text-rose-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
           <span>
             <strong>Mirror Mode active:</strong> Selected{" "}
-            <span className="font-semibold text-rose-300">Destination-Only</span> files will be
-            removed from Destination ({useTrash ? "moved to Linux Trash" : "permanent delete"}).
+            <span className="font-semibold text-rose-300">Destination-Only</span> files will be{" "}
+            {archiveBeforeOverwrite
+              ? "archived to _BroSync_Archive"
+              : useTrash
+                ? "moved to Linux Trash"
+                : "permanently deleted"}
+            .
           </span>
         </div>
       )}
@@ -615,14 +980,28 @@ export default function App() {
             Select Source &amp; Destination Below
           </h2>
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-500">
-            Pick folders or tap a detected USB drive / Android MTP device in the split panel below,
-            then click <strong className="text-neutral-200">Scan &amp; Compare</strong> to review
-            every change before copying.
+            Pick folders, load a saved{" "}
+            <button
+              type="button"
+              onClick={() => setProfilesOpen(true)}
+              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-white"
+            >
+              Profile
+            </button>
+            , or search unplugged drives in{" "}
+            <button
+              type="button"
+              onClick={() => setCatalogOpen(true)}
+              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-white"
+            >
+              Drive Catalog
+            </button>
+            .
           </p>
         </main>
       )}
 
-      {/* Bottom Splitview Panel: Source <-> Destination + Detected Devices */}
+      {/* Bottom Splitview Panel */}
       <PathSelectorBar
         sourcePath={sourcePath}
         destPath={destPath}
@@ -631,10 +1010,12 @@ export default function App() {
         disabled={busy}
         onSourceChange={(p) => {
           setSourcePath(p);
+          setActiveProfile(null);
           setScanResult(null);
         }}
         onDestChange={(p) => {
           setDestPath(p);
+          setActiveProfile(null);
           setScanResult(null);
         }}
         onBrowseSource={() => void handleBrowseSource()}
@@ -643,10 +1024,11 @@ export default function App() {
         onRefreshDrives={() => void refreshDrives()}
       />
 
-      {/* Action Footer Bar (shown once a diff result is ready) */}
+      {/* Action Footer Bar */}
       {scanResult && (
         <SyncFooterBar
           selectedCopyCount={selectionStats.copyCount}
+          selectedMoveCount={selectionStats.moveCount}
           selectedDeleteCount={selectionStats.deleteCount}
           selectedTransferBytes={selectionStats.transferBytes}
           requiredFreeBytes={selectionStats.requiredFreeBytes}
@@ -660,7 +1042,7 @@ export default function App() {
       )}
 
       {/* Always-Visible Slim Footer Status Bar */}
-      <div className="flex items-center justify-between gap-4 border-t border-neutral-800/90 bg-[#090909] px-4 py-1 text-[11px] text-neutral-400 select-none">
+      <div className="flex select-none items-center justify-between gap-4 border-t border-neutral-800/90 bg-[#090909] px-4 py-1 text-[11px] text-neutral-400">
         <div className="flex min-w-0 items-center gap-3">
           <span className="inline-flex items-center gap-1.5 text-neutral-300">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusBarState.dot}`} />
@@ -676,12 +1058,40 @@ export default function App() {
           </span>
           <span className="text-neutral-700">·</span>
           <span>Compare: {compareBadgeLabel}</span>
+          {detectMoves && (
+            <>
+              <span className="text-neutral-700">·</span>
+              <span className="text-cyan-400">Move Detect</span>
+            </>
+          )}
+          {archiveBeforeOverwrite && (
+            <>
+              <span className="text-neutral-700">·</span>
+              <span className="text-cyan-300">Archive ON</span>
+            </>
+          )}
+          {verifyAfterCopy && (
+            <>
+              <span className="text-neutral-700">·</span>
+              <span className="text-emerald-400">Verify</span>
+            </>
+          )}
+          {throttleMbPerSec > 0 && (
+            <>
+              <span className="text-neutral-700">·</span>
+              <span className="text-amber-300">{throttleMbPerSec} MB/s cap</span>
+            </>
+          )}
+          {encryptPassphrase.trim().length > 0 && (
+            <>
+              <span className="text-neutral-700">·</span>
+              <span className="text-violet-400">Vault Encrypted</span>
+            </>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <span>
-            {drives.length === 1 ? "1 device" : `${drives.length} devices`}
-          </span>
+          <span>{drives.length === 1 ? "1 device" : `${drives.length} devices`}</span>
           {scanResult && scanResult.destTotalBytes > 0 && (
             <>
               <span className="text-neutral-700">|</span>
@@ -691,22 +1101,85 @@ export default function App() {
             </>
           )}
           <span className="text-neutral-700">|</span>
-          <span className="font-mono text-neutral-500">v0.1.0</span>
+          <span className="font-mono text-neutral-500">v1.0.0</span>
         </div>
       </div>
 
       {/* Modals */}
+      <CatalogModal
+        open={catalogOpen}
+        liveDrives={drives}
+        onClose={() => setCatalogOpen(false)}
+      />
+
+      <ArchiveModal
+        open={archiveOpen}
+        sourcePath={sourcePath}
+        destPath={destPath}
+        onClose={() => setArchiveOpen(false)}
+      />
+
+      <ProfilesModal
+        open={profilesOpen}
+        profiles={profiles}
+        activeProfileId={activeProfile?.profile.id ?? null}
+        currentSource={sourcePath}
+        currentDest={destPath}
+        currentMode={syncMode}
+        currentCompare={compareMethod}
+        currentIgnorePatterns={customIgnorePatterns}
+        currentUseTrash={useTrash}
+        currentVerifyAfterCopy={verifyAfterCopy}
+        currentArchiveBeforeOverwrite={archiveBeforeOverwrite}
+        currentDetectMoves={detectMoves}
+        currentThrottleMbPerSec={throttleMbPerSec}
+        disabled={busy}
+        onSaveProfile={handleSaveProfile}
+        onDeleteProfile={handleDeleteProfile}
+        onLoadProfile={handleLoadProfile}
+        onClose={() => setProfilesOpen(false)}
+      />
+
+      <HistoryModal
+        open={historyOpen}
+        entries={historyEntries}
+        onExport={handleExportHistory}
+        onClearHistory={handleClearHistory}
+        onClose={() => setHistoryOpen(false)}
+      />
+
       <SettingsModal
         open={settingsOpen}
         syncMode={syncMode}
         compareMethod={compareMethod}
         useTrash={useTrash}
+        verifyAfterCopy={verifyAfterCopy}
+        detectMoves={detectMoves}
+        archiveBeforeOverwrite={archiveBeforeOverwrite}
+        archiveMaxVersions={archiveMaxVersions}
+        archiveMaxAgeDays={archiveMaxAgeDays}
+        archiveMaxGb={archiveMaxGb}
+        throttleMbPerSec={throttleMbPerSec}
+        parallelWorkers={parallelWorkers}
+        encryptPassphrase={encryptPassphrase}
+        logsPath={logsPath}
         defaultIgnorePatterns={defaultIgnorePatterns}
         customIgnorePatterns={customIgnorePatterns}
         disabled={busy}
         onSyncModeChange={handleSyncModeChange}
         onCompareMethodChange={setCompareMethod}
         onUseTrashChange={setUseTrash}
+        onVerifyAfterCopyChange={setVerifyAfterCopy}
+        onDetectMovesChange={setDetectMoves}
+        onArchiveBeforeOverwriteChange={setArchiveBeforeOverwrite}
+        onArchiveRetentionChange={(v, d, g) => {
+          setArchiveMaxVersions(v);
+          setArchiveMaxAgeDays(d);
+          setArchiveMaxGb(g);
+        }}
+        onThrottleChange={setThrottleMbPerSec}
+        onParallelWorkersChange={setParallelWorkers}
+        onEncryptPassphraseChange={setEncryptPassphrase}
         onCustomIgnoreChange={setCustomIgnorePatterns}
         onClose={() => setSettingsOpen(false)}
       />
@@ -731,7 +1204,7 @@ export default function App() {
         onRetryFailed={handleRetryFailed}
         onRescan={() => {
           setProgressModalOpen(false);
-          void handleScan();
+          handleScan();
         }}
         onClose={() => setProgressModalOpen(false)}
       />

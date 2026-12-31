@@ -44,6 +44,12 @@ const PILLS: {
     dotClass: "bg-amber-400",
   },
   {
+    status: "moved",
+    label: "Moved",
+    activeClass: "border-cyan-500/45 bg-cyan-500/12 text-cyan-200",
+    dotClass: "bg-cyan-400",
+  },
+  {
     status: "identical",
     label: "Identical",
     activeClass: "border-neutral-600 bg-neutral-800 text-neutral-200",
@@ -77,6 +83,8 @@ export function SummaryStrip({
         return { count: summary.newCount, bytes: summary.newBytes };
       case "modified":
         return { count: summary.modifiedCount, bytes: summary.modifiedBytes };
+      case "moved":
+        return { count: summary.movedCount, bytes: summary.movedBytes };
       case "identical":
         return { count: summary.identicalCount, bytes: summary.identicalBytes };
       case "destinationOnly":

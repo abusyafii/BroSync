@@ -9,6 +9,14 @@ export interface StoredPreferences {
   compareMethod: CompareMethod;
   customIgnorePatterns: string[];
   useTrash: boolean;
+  verifyAfterCopy: boolean;
+  detectMoves: boolean;
+  archiveBeforeOverwrite: boolean;
+  archiveMaxVersions: number;
+  archiveMaxAgeDays: number;
+  archiveMaxGb: number;
+  throttleMbPerSec: number; // 0 = Unlimited
+  parallelWorkers: number; // 0 = Auto (1 HDD / 3 SSD)
 }
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
@@ -18,6 +26,14 @@ const DEFAULT_PREFERENCES: StoredPreferences = {
   compareMethod: "fastMetadata",
   customIgnorePatterns: [],
   useTrash: true,
+  verifyAfterCopy: false,
+  detectMoves: true,
+  archiveBeforeOverwrite: false,
+  archiveMaxVersions: 5,
+  archiveMaxAgeDays: 30,
+  archiveMaxGb: 10,
+  throttleMbPerSec: 0,
+  parallelWorkers: 0,
 };
 
 export function loadPreferences(): StoredPreferences {
@@ -37,6 +53,33 @@ export function loadPreferences(): StoredPreferences {
         ? parsed.customIgnorePatterns.filter((x): x is string => typeof x === "string")
         : [],
       useTrash: typeof parsed.useTrash === "boolean" ? parsed.useTrash : true,
+      verifyAfterCopy:
+        typeof parsed.verifyAfterCopy === "boolean" ? parsed.verifyAfterCopy : false,
+      detectMoves: typeof parsed.detectMoves === "boolean" ? parsed.detectMoves : true,
+      archiveBeforeOverwrite:
+        typeof parsed.archiveBeforeOverwrite === "boolean"
+          ? parsed.archiveBeforeOverwrite
+          : false,
+      archiveMaxVersions:
+        typeof parsed.archiveMaxVersions === "number" && parsed.archiveMaxVersions > 0
+          ? parsed.archiveMaxVersions
+          : 5,
+      archiveMaxAgeDays:
+        typeof parsed.archiveMaxAgeDays === "number" && parsed.archiveMaxAgeDays > 0
+          ? parsed.archiveMaxAgeDays
+          : 30,
+      archiveMaxGb:
+        typeof parsed.archiveMaxGb === "number" && parsed.archiveMaxGb > 0
+          ? parsed.archiveMaxGb
+          : 10,
+      throttleMbPerSec:
+        typeof parsed.throttleMbPerSec === "number" && parsed.throttleMbPerSec >= 0
+          ? parsed.throttleMbPerSec
+          : 0,
+      parallelWorkers:
+        typeof parsed.parallelWorkers === "number" && parsed.parallelWorkers >= 0
+          ? parsed.parallelWorkers
+          : 0,
     };
   } catch {
     return DEFAULT_PREFERENCES;

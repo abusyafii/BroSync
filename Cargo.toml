@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/brosync-core",
+    "crates/brosync-cli",
     "src-tauri",
 ]
 

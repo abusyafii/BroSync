@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -159,22 +160,74 @@ pub fn get_disk_space(path: &Path) -> Result<DiskSpace, CoreError> {
     })
 }
 
-fn is_block_device_removable(device: &str) -> bool {
+fn base_block_device(device: &str) -> Option<&str> {
     if !device.starts_with("/dev/") {
-        return false;
+        return None;
     }
     let dev_name = device.trim_start_matches("/dev/");
-    // Map partition name (e.g. sdb1 -> sdb, nvme0n1p1 -> nvme0n1, mmcblk0p1 -> mmcblk0)
     let base_dev = if dev_name.starts_with("nvme") || dev_name.starts_with("mmcblk") {
         dev_name.rsplit_once('p').map(|(b, _)| b).unwrap_or(dev_name)
     } else {
         dev_name.trim_end_matches(|c: char| c.is_ascii_digit())
     };
+    if base_dev.is_empty() {
+        None
+    } else {
+        Some(base_dev)
+    }
+}
 
+fn is_block_device_removable(device: &str) -> bool {
+    let Some(base_dev) = base_block_device(device) else {
+        return false;
+    };
     let removable_path = format!("/sys/block/{base_dev}/removable");
     fs::read_to_string(removable_path)
         .map(|s| s.trim() == "1")
         .unwrap_or(false)
+}
+
+fn read_block_device_serial(device: &str) -> Option<String> {
+    let base_dev = base_block_device(device)?;
+    let candidates = [
+        format!("/sys/block/{base_dev}/device/serial"),
+        format!("/sys/block/{base_dev}/device/wwid"),
+    ];
+    for p in candidates {
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Detect whether a Linux block device is a rotational mechanical HDD (`Some(true)`) or SSD/NVMe/flash (`Some(false)`).
+fn read_block_device_rotational(device: &str) -> Option<bool> {
+    let base_dev = base_block_device(device)?;
+    let path = format!("/sys/block/{base_dev}/queue/rotational");
+    match fs::read_to_string(path).ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Build a mapping of canonical block device paths (e.g. `/dev/sdb1`) to stable partition UUIDs from `/dev/disk/by-uuid`.
+pub fn read_device_uuid_map() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(entries) = fs::read_dir("/dev/disk/by-uuid") else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let uuid = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(target) = fs::canonicalize(entry.path()) {
+            map.insert(target.to_string_lossy().into_owned(), uuid);
+        }
+    }
+    map
 }
 
 fn prettify_mtp_host_name(dir_name: &str) -> String {
@@ -223,8 +276,9 @@ fn discover_android_mtp_devices() -> Vec<DriveInfo> {
         }
         let mtp_root = entry.path();
         let phone_label = prettify_mtp_host_name(&name);
+        // Use stable MTP host identifier as a pseudo-UUID so profiles can recognize the phone
+        let mtp_id = format!("mtp:{name}");
 
-        // Android MTP mounts typically contain storage roots like "Internal shared storage" or SD card
         let mut storage_roots = Vec::new();
         if let Ok(children) = fs::read_dir(&mtp_root) {
             for child in children.flatten() {
@@ -244,6 +298,9 @@ fn discover_android_mtp_devices() -> Vec<DriveInfo> {
                 free_bytes: space.as_ref().map(|s| s.free_bytes).unwrap_or(0),
                 is_removable: true,
                 kind: DeviceKind::AndroidMtp,
+                uuid: Some(mtp_id),
+                serial: None,
+                is_rotational: Some(false),
             });
         } else {
             for root in storage_roots {
@@ -260,6 +317,9 @@ fn discover_android_mtp_devices() -> Vec<DriveInfo> {
                     free_bytes: space.as_ref().map(|s| s.free_bytes).unwrap_or(0),
                     is_removable: true,
                     kind: DeviceKind::AndroidMtp,
+                    uuid: Some(format!("{mtp_id}/{sub_label}")),
+                    serial: None,
+                    is_rotational: Some(false),
                 });
             }
         }
@@ -271,6 +331,7 @@ fn discover_android_mtp_devices() -> Vec<DriveInfo> {
 pub fn list_mounted_drives() -> Vec<DriveInfo> {
     let mut drives = Vec::new();
     let mut seen_mounts = std::collections::HashSet::new();
+    let uuid_map = read_device_uuid_map();
 
     for m in read_system_mounts() {
         if IGNORED_FS_TYPES.contains(&m.fs_type.as_str()) {
@@ -303,6 +364,16 @@ pub fn list_mounted_drives() -> Vec<DriveInfo> {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| m.mount_point.clone());
 
+        let canonical_dev = fs::canonicalize(&m.device)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| m.device.clone());
+        let uuid = uuid_map
+            .get(&canonical_dev)
+            .or_else(|| uuid_map.get(&m.device))
+            .cloned();
+        let serial = read_block_device_serial(&canonical_dev);
+        let is_rotational = read_block_device_rotational(&canonical_dev);
+
         drives.push(DriveInfo {
             name,
             mount_point: m.mount_point,
@@ -311,12 +382,38 @@ pub fn list_mounted_drives() -> Vec<DriveInfo> {
             free_bytes: space.free_bytes,
             is_removable: is_removable || is_media_path,
             kind: DeviceKind::ExternalDrive,
+            uuid,
+            serial,
+            is_rotational,
         });
     }
 
     drives.extend(discover_android_mtp_devices());
     drives.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     drives
+}
+
+/// Find the mounted drive containing `path` (if any) and return `(drive, relative_subdir)`.
+pub fn split_path_into_drive_and_relative(
+    path: &str,
+    drives: &[DriveInfo],
+) -> Option<(DriveInfo, String)> {
+    let target = Path::new(path);
+    let best = drives
+        .iter()
+        .filter(|d| {
+            let mp = Path::new(&d.mount_point);
+            target == mp || target.starts_with(mp)
+        })
+        .max_by_key(|d| d.mount_point.len())?;
+
+    let rel = target
+        .strip_prefix(&best.mount_point)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+
+    Some((best.clone(), rel))
 }
 
 #[cfg(test)]
@@ -355,5 +452,27 @@ tmpfs /run tmpfs rw 0 0
             prettify_mtp_host_name("mtp:host=Google_Pixel_8_%5B123%5D"),
             "Google Pixel 8 [123]"
         );
+    }
+
+    #[test]
+    fn splits_destination_into_drive_and_relative_dir() {
+        let drives = vec![DriveInfo {
+            name: "WD_2TB".to_string(),
+            mount_point: "/media/user/WD_2TB".to_string(),
+            fs_type: "exfat".to_string(),
+            total_bytes: 2_000_000_000_000,
+            free_bytes: 1_000_000_000_000,
+            is_removable: true,
+            kind: DeviceKind::ExternalDrive,
+            uuid: Some("ABCD-1234".to_string()),
+            serial: Some("WX123".to_string()),
+            is_rotational: Some(true),
+        }];
+
+        let (drive, rel) =
+            split_path_into_drive_and_relative("/media/user/WD_2TB/Backups/Photos", &drives)
+                .unwrap();
+        assert_eq!(drive.uuid.as_deref(), Some("ABCD-1234"));
+        assert_eq!(rel, "Backups/Photos");
     }
 }

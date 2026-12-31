@@ -36,6 +36,12 @@ function StatusBadge({ status }: { status: DiffStatus }) {
           Modified
         </span>
       );
+    case "moved":
+      return (
+        <span className="inline-flex rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+          Moved
+        </span>
+      );
     case "identical":
       return (
         <span className="inline-flex rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-medium text-neutral-400">
@@ -68,6 +74,9 @@ function ActionLabel({
   }
   if (status === "modified") {
     return <span className="font-medium text-amber-400">Overwrite</span>;
+  }
+  if (status === "moved") {
+    return <span className="font-medium text-cyan-400">Rename</span>;
   }
   if (status === "destinationOnly" && syncMode === "mirror") {
     return <span className="font-medium text-rose-400">Delete</span>;
@@ -193,6 +202,9 @@ export function DiffTreeView({
                       {row.counts.modified > 0 && (
                         <span className="text-amber-400">~{row.counts.modified}</span>
                       )}
+                      {row.counts.moved > 0 && (
+                        <span className="text-cyan-400">→{row.counts.moved}</span>
+                      )}
                       {row.counts.destinationOnly > 0 && (
                         <span className="text-rose-400">-{row.counts.destinationOnly}</span>
                       )}
@@ -228,7 +240,11 @@ export function DiffTreeView({
 
                       <File className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
                       <span
-                        title={row.entry.relativePath}
+                        title={
+                          row.entry.movedFrom
+                            ? `Moved from: ${row.entry.movedFrom} -> ${row.entry.relativePath}`
+                            : row.entry.relativePath
+                        }
                         className={`truncate ${
                           row.entry.status === "identical"
                             ? "text-neutral-500"
@@ -237,6 +253,15 @@ export function DiffTreeView({
                       >
                         {row.entry.fileName}
                       </span>
+
+                      {row.entry.movedFrom && (
+                        <span
+                          title={`Renamed from ${row.entry.movedFrom}`}
+                          className="max-w-[160px] shrink-0 truncate font-mono text-[10px] text-cyan-400/80"
+                        >
+                          ← {row.entry.movedFrom}
+                        </span>
+                      )}
 
                       {row.entry.compatibilityIssue && (
                         <span

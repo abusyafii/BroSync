@@ -37,7 +37,7 @@ export type FlatTreeRow =
     };
 
 export function isEntryActionable(entry: DiffEntry, mode: SyncMode): boolean {
-  if (entry.status === "new" || entry.status === "modified") {
+  if (entry.status === "new" || entry.status === "modified" || entry.status === "moved") {
     return true;
   }
   if (entry.status === "destinationOnly") {
@@ -60,6 +60,7 @@ function createFolderNode(id: string, name: string, depth: number): FolderNode {
       modified: 0,
       identical: 0,
       destinationOnly: 0,
+      moved: 0,
     },
     totalBytes: 0,
   };

@@ -11,6 +11,7 @@ use crate::models::{
     CompareMethod, CoreError, DiffEntry, DiffStatus, DiffSummary, ScanPhase, ScanProgressEvent,
     ScanRequest, ScanResult, ScanWarning, SyncMode, WarningKind,
 };
+use crate::rename::detect_moves_and_renames;
 use crate::scanner::scan_directory;
 
 const FAT32_MAX_FILE_SIZE: u64 = 4_294_967_295; // 4 GiB - 1 byte
@@ -269,6 +270,7 @@ where
             dst_mtime,
             default_selected,
             compatibility_issue,
+            moved_from: None,
         });
     }
 
@@ -286,7 +288,19 @@ where
             dst_mtime: Some(dst_file.mtime),
             default_selected: request.mode == SyncMode::Mirror,
             compatibility_issue: None,
+            moved_from: None,
         });
+    }
+
+    // Phase 3: Smart Move & Rename detection (pairs New + DestinationOnly with matching fingerprint)
+    if request.detect_moves {
+        let _ = detect_moves_and_renames(
+            src_root,
+            dst_root,
+            &mut entries,
+            cancel_flag,
+            &mut on_progress,
+        )?;
     }
 
     entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
@@ -330,6 +344,12 @@ where
                 summary.dest_only_bytes = summary
                     .dest_only_bytes
                     .saturating_add(e.dst_size.unwrap_or(0));
+            }
+            DiffStatus::Moved => {
+                summary.moved_count += 1;
+                summary.moved_bytes = summary
+                    .moved_bytes
+                    .saturating_add(e.src_size.unwrap_or(0));
             }
         }
     }
@@ -395,6 +415,7 @@ mod tests {
             mode: SyncMode::SafeCopy,
             compare_method: CompareMethod::FastMetadata,
             ignore_patterns: vec![],
+            detect_moves: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -430,6 +451,7 @@ mod tests {
             mode: SyncMode::SafeCopy,
             compare_method: CompareMethod::SizeOnly,
             ignore_patterns: vec![],
+            detect_moves: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -458,6 +480,7 @@ mod tests {
             mode: SyncMode::SafeCopy,
             compare_method: CompareMethod::ContentHash,
             ignore_patterns: vec![],
+            detect_moves: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();

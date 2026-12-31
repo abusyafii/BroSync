@@ -1,4 +1,4 @@
-export type DiffStatus = "new" | "modified" | "identical" | "destinationOnly";
+export type DiffStatus = "new" | "modified" | "identical" | "destinationOnly" | "moved";
 
 export type SyncMode = "safeCopy" | "mirror";
 
@@ -6,11 +6,11 @@ export type CompareMethod = "fastMetadata" | "sizeOnly" | "contentHash";
 
 export type DeviceKind = "externalDrive" | "androidMtp";
 
-export type SyncActionKind = "copyNew" | "overwriteModified" | "deleteDestOnly";
+export type SyncActionKind = "copyNew" | "overwriteModified" | "deleteDestOnly" | "moveRenamed";
 
-export type SyncStage = "deleting" | "copying" | "flushing";
+export type SyncStage = "moving" | "deleting" | "copying" | "verifying" | "archiving" | "flushing";
 
-export type ScanPhase = "scanningSource" | "scanningDestination" | "hashing";
+export type ScanPhase = "scanningSource" | "scanningDestination" | "hashing" | "detectingMoves";
 
 export type WarningKind =
   | "symlinkSkipped"
@@ -36,6 +36,7 @@ export interface DiffEntry {
   dstMtime: number | null;
   defaultSelected: boolean;
   compatibilityIssue: string | null;
+  movedFrom: string | null;
 }
 
 export interface DiffSummary {
@@ -47,6 +48,8 @@ export interface DiffSummary {
   identicalBytes: number;
   destOnlyCount: number;
   destOnlyBytes: number;
+  movedCount: number;
+  movedBytes: number;
   transferBytes: number;
   requiredFreeBytes: number;
   scanDurationMs: number;
@@ -59,6 +62,7 @@ export interface ScanRequest {
   mode: SyncMode;
   compareMethod: CompareMethod;
   ignorePatterns: string[];
+  detectMoves: boolean;
 }
 
 export interface ScanProgressEvent {
@@ -84,6 +88,13 @@ export interface SyncActionItem {
   action: SyncActionKind;
   expectedSrcSize: number | null;
   expectedSrcMtime: number | null;
+  moveFromPath?: string | null;
+}
+
+export interface ArchiveRetentionPolicy {
+  maxVersionsPerFile: number | null;
+  maxAgeDays: number | null;
+  maxTotalBytes: number | null;
 }
 
 export interface SyncRequest {
@@ -92,6 +103,15 @@ export interface SyncRequest {
   destination: string;
   mode: SyncMode;
   useTrash: boolean;
+  verifyAfterCopy: boolean;
+  archiveBeforeOverwrite: boolean;
+  archiveRetention?: ArchiveRetentionPolicy;
+  maxBytesPerSec?: number | null;
+  parallelWorkers?: number | null;
+  encryptPassphrase?: string | null;
+  profileId?: string | null;
+  profileName?: string | null;
+  compareMethod?: CompareMethod;
   actions: SyncActionItem[];
 }
 
@@ -110,16 +130,40 @@ export interface FailedItem {
   error: string;
 }
 
+export type ActionLogOutcome =
+  | "copied"
+  | "updated"
+  | "resumed"
+  | "moved"
+  | "deleted"
+  | "skipped"
+  | "failed";
+
+export interface ActionLogItem {
+  relativePath: string;
+  action: SyncActionKind;
+  outcome: ActionLogOutcome;
+  bytes: number;
+  verified: boolean;
+  error: string | null;
+}
+
 export interface SyncReport {
   copiedCount: number;
   updatedCount: number;
   deletedCount: number;
   skippedCount: number;
+  movedCount: number;
+  archivedCount: number;
+  encryptedCount: number;
+  resumedCount: number;
+  verifiedCount: number;
   bytesTransferred: number;
   durationMs: number;
   cancelled: boolean;
   abortedReason: string | null;
   failedItems: FailedItem[];
+  actionLogs: ActionLogItem[];
 }
 
 export interface DriveInfo {
@@ -130,10 +174,105 @@ export interface DriveInfo {
   freeBytes: number;
   isRemovable: boolean;
   kind: DeviceKind;
+  uuid: string | null;
+  serial: string | null;
+  isRotational: boolean | null;
 }
 
 export interface DiskSpace {
   totalBytes: number;
   freeBytes: number;
   fsType: string;
+}
+
+export interface BackupProfile {
+  id: string;
+  name: string;
+  sourcePath: string;
+  targetDriveUuid: string | null;
+  targetDriveLabel: string | null;
+  targetRelativeDir: string;
+  fallbackDestPath: string;
+  syncMode: SyncMode;
+  compareMethod: CompareMethod;
+  ignorePatterns: string[];
+  useTrash: boolean;
+  verifyAfterCopy: boolean;
+  autoPromptOnConnect: boolean;
+  lastSyncedAt: number | null;
+  archiveBeforeOverwrite: boolean;
+  detectMoves: boolean;
+  maxBytesPerSec: number | null;
+  autoSyncIntervalHours: number | null;
+}
+
+export interface ResolvedProfile {
+  profile: BackupProfile;
+  resolvedDestPath: string;
+  driveOnline: boolean;
+  matchedDriveName: string | null;
+}
+
+export interface SyncHistoryEntry {
+  id: string;
+  timestamp: number;
+  profileId: string | null;
+  profileName: string | null;
+  source: string;
+  destination: string;
+  mode: SyncMode;
+  compareMethod: CompareMethod;
+  verifyAfterCopy: boolean;
+  report: SyncReport;
+}
+
+export interface HotplugProfileNotification {
+  profileId: string;
+  profileName: string;
+  driveName: string;
+  resolvedDestPath: string;
+  pendingFiles: number;
+  pendingBytes: number;
+}
+
+// Phase 3 types
+export interface ArchivedVersion {
+  snapshotId: string;
+  relativePath: string;
+  fileName: string;
+  archiveFilePath: string;
+  sizeBytes: number;
+  mtime: number;
+}
+
+export interface CatalogDriveRecord {
+  uuid: string;
+  label: string;
+  serial: string | null;
+  fsType: string;
+  totalBytes: number;
+  lastFreeBytes: number;
+  lastSeenAt: number;
+  fileCount: number;
+  indexedBytes: number;
+  isOnline: boolean;
+  currentMountPoint: string | null;
+}
+
+export interface CatalogSearchHit {
+  driveUuid: string;
+  driveLabel: string;
+  driveOnline: boolean;
+  rootSubpath: string;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  mtime: number;
+  indexedAt: number;
+}
+
+export interface CrossDriveDuplicateGroup {
+  fileName: string;
+  sizeBytes: number;
+  locations: CatalogSearchHit[];
 }

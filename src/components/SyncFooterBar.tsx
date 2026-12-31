@@ -4,6 +4,7 @@ import type { SyncMode } from "../types/brosync";
 
 interface SyncFooterBarProps {
   selectedCopyCount: number;
+  selectedMoveCount: number;
   selectedDeleteCount: number;
   selectedTransferBytes: number;
   requiredFreeBytes: number;
@@ -17,6 +18,7 @@ interface SyncFooterBarProps {
 
 export function SyncFooterBar({
   selectedCopyCount,
+  selectedMoveCount,
   selectedDeleteCount,
   selectedTransferBytes,
   requiredFreeBytes,
@@ -27,7 +29,7 @@ export function SyncFooterBar({
   disabled,
   onStartBackup,
 }: SyncFooterBarProps) {
-  const totalSelected = selectedCopyCount + selectedDeleteCount;
+  const totalSelected = selectedCopyCount + selectedMoveCount + selectedDeleteCount;
   const hasCapacityInfo = destTotalBytes > 0;
   const insufficientSpace = hasCapacityInfo && requiredFreeBytes > destFreeBytes;
 
@@ -44,6 +46,13 @@ export function SyncFooterBar({
           <span className="text-neutral-400">Selected: </span>
           <strong className="text-neutral-100">{selectedCopyCount.toLocaleString()}</strong>
           <span className="text-neutral-400"> to copy</span>
+          {selectedMoveCount > 0 && (
+            <>
+              <span className="text-neutral-600"> · </span>
+              <strong className="text-cyan-400">{selectedMoveCount.toLocaleString()}</strong>
+              <span className="text-cyan-300"> to rename</span>
+            </>
+          )}
           {selectedDeleteCount > 0 && (
             <>
               <span className="text-neutral-600"> · </span>

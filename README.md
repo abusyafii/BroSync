@@ -5,41 +5,45 @@
 <h1 align="center">BroSync</h1>
 
 <p align="center">
-  A lightweight, fast, and transparent desktop backup utility for one-way file synchronization across your computer, external drives (HDD/SSD/USB), and Android phones via USB (MTP).
+  Fast, diff-first desktop &amp; CLI backup utility for external drives (HDD/SSD/USB) and Android MTP. Built with Tauri v2, Rust, BLAKE3 &amp; SQLite FTS5.
 </p>
 
 <p align="center">
+  <img alt="Version" src="https://img.shields.io/badge/Version-1.0.0-10B981?style=flat-square" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.86%2B-F74C00?style=flat-square&logo=rust&logoColor=white" />
   <img alt="React + TypeScript" src="https://img.shields.io/badge/React%2019-TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black" />
-  <img alt="Platform Linux" src="https://img.shields.io/badge/Platform-Linux%20(Ubuntu%2022.04%2B)-E95420?style=flat-square&logo=ubuntu&logoColor=white" />
+  <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-FTS5-003B57?style=flat-square&logo=sqlite&logoColor=white" />
+  <img alt="Platform Linux" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-E95420?style=flat-square" />
 </p>
 
 ---
 
-Before copying or deleting a single byte, **BroSync** compares **Source** and **Destination** and presents a virtualized visual diff tree showing every **New**, **Modified**, **Identical**, and **Destination-Only** file—so you always stay in control of your backups.
+Before copying or deleting a single byte, **BroSync** compares **Source** and **Destination** and presents a virtualized visual diff tree showing every **New**, **Modified**, **Moved**, **Identical**, and **Destination-Only** file—so you always stay in control of your backups.
 
-## Features (Phase 1 — MVP)
+## Features (`v1.0.0` — Phases 1–4 Complete)
 
-### Visual Diff & Modern Desktop UI
-- **Obsidian & Silver Dark UI:** High-contrast monochrome desktop interface designed for clarity so diff status badges (**New**, **Modified**, **Identical**, **Dest-Only**) stand out immediately.
-- **Virtualized Diff Tree (`@tanstack/react-virtual`):** Smoothly browse, filter, search, and selectively check/uncheck folders and files (with tri-state checkboxes) even across tens of thousands of files.
-- **Bottom Splitview Device Dock:** Quick-assign detected external USB drives and Android MTP devices to either **Source** or **Destination** (including direct streaming `Android -> External HDD/SSD` using only a 256 KB RAM buffer).
-- **Dedicated Settings Menu & Live Status Bar:** Configure comparison method, default sync mode, Linux Trash guardrails, and custom glob ignore rules in one place.
+### Phase 1 — Visual Diff & Safe Core Engine
+- **Obsidian & Silver Desktop UI:** Monochrome dark interface with centered mode controls (green **Safe Copy** / red **Mirror**), virtualized diff tree (`@tanstack/react-virtual`), bottom Source ↔ Destination split dock, live footer status bar, and Settings modal.
+- **Three Comparison Modes:** **Fast (Metadata)** with 2-second FAT32/exFAT tolerance, **Size Only (MTP)** for Android USB timestamp quirks, and **Deep (Lazy BLAKE3)** computed only when file sizes match.
+- **Safety-First Execution:** Atomic copy + `sync_data()`/`syncfs` drive buffer flush, stale-diff protection, drive-disconnect circuit breaker, FAT32/exFAT/NTFS pre-flight compatibility checks, Linux Trash guardrail, Android MTP (GVFS) detection, and one-click **Retry Failed Files**.
 
-### Safety-First Core Engine (`brosync-core`)
-- **One-Way Backup by Design:** Predictable `Source -> Destination` backup in **Safe Copy** (never deletes) or **Mirror** (removes selected `Destination-Only` orphans) mode—no silent two-way merge conflicts.
-- **Three Comparison Modes:**
-  - **Fast (Metadata):** File size + modification time with **2-second tolerance** for FAT32/exFAT drives.
-  - **Size Only (MTP):** Byte-size comparison ideal for Android USB (MTP) media backups with shifted timestamps.
-  - **Deep (Lazy BLAKE3):** Byte-level cryptographic verification computed lazily only when files exist on both sides with matching sizes.
-- **Atomic Copy + OS Buffer Flush:** Copies sequentially into `.brosync.<filename>.tmp`, flushes with `sync_data()`, preserves original `mtime`, atomically renames, and runs a final `syncfs` drive-cache flush before reporting *Safe to Disconnect*.
-- **Stale-Diff (TOCTOU) Protection:** Sync actions carry expected source metadata; files disappearing from Source between Scan and Execute are never misclassified as deletions in Mirror mode.
-- **Drive-Disconnect Circuit Breaker:** Immediately aborts the sync on fatal device errors (`ENODEV`, `EIO`, `EROFS`), missing destination mount, or 5 consecutive I/O failures.
-- **External Filesystem Pre-Flight Checks:** Detects FAT32 `>= 4 GiB` file limits, Windows/FAT illegal characters (`: * ? " < > |`), and case-insensitive collisions on FAT32/exFAT/NTFS destinations.
-- **Mirror Guardrails & Linux Trash:** Confirmation modal with exact deletion count/size, protected root checks (`/` and `$HOME`), and Linux Trash by default (never silently falling back to permanent deletion if Trash fails).
-- **Android MTP (GVFS) Auto-Detection:** Automatically surfaces USB-connected Android phones mounted under `/run/user/$UID/gvfs/mtp:*` with MTP-safe guidance—zero companion app or ADB required.
-- **One-Click Retry Failed Files:** Re-run only failed items from the post-sync summary without re-scanning.
+### Phase 2 — Profiles, Hotplug & Resilience
+- **Saved Backup Profiles & UUID Auto-Detection:** Stores profiles in `~/.config/brosync/profiles.json` and dynamically resolves external drives by stable partition UUID (`/dev/disk/by-uuid`) even if mount paths change.
+- **Hotplug Watcher & Native Notifications:** Automatically refreshes detected USB drives & Android MTP devices, runs quick-scans for matching profiles, and sends Ubuntu desktop notifications (`notify-send`).
+- **Chunk-Verified Resumable Copy & BLAKE3 Read-Back:** Large files (`>= 100 MiB`) write `.part` + `.resume.json` (16 MiB chunk hashes) so interrupted transfers resume cleanly; optional post-copy BLAKE3 verification detects faulty USB cables/storage.
+- **Backup History, Export & Rolling Logs:** Persists run history (`~/.local/share/brosync/history.json`) with per-file logs, `.json`/`.csv`/`.txt` export, and 2 MiB rotating diagnostic logs (`~/.local/share/brosync/logs/brosync.log`).
+
+### Phase 3 — Versioning, Move Detection & Offline Drive Catalog
+- **Safe Versioning (`_BroSync_Archive`):** Archives replaced or deleted destination files into `<destination>/_BroSync_Archive/<YYYY-MM-DD_HHMMSS>/` with configurable retention policies (max versions, max days, max GB) and a built-in Time-Machine **Archive Restore** modal.
+- **Smart Move & Rename Detection:** Two-stage BLAKE3 fingerprinting (64 KB start/middle/end + full confirmation, same-filesystem check, 1-to-many safe) executes instant `fs::rename` on moved folders/files with **Cyan (`Moved`)** badges.
+- **Offline Drive Catalog (SQLite + FTS5):** Automatically indexes backed-up drives into `~/.local/share/brosync/brosync.db` for sub-20 ms search across unplugged drives + a **Cross-Drive Duplicate Finder**.
+
+### Phase 4 — Companion CLI, Throttling, Encryption & Cross-Platform CI/CD
+- **Companion Headless CLI (`brosync-cli`):** Script- and cron-friendly CLI (`drives`, `diff`, `run`, `search`, `index`, `decrypt`) with live `indicatif` progress bars.
+- **I/O Bandwidth Throttling & SSD Adaptive Concurrency:** Token-bucket rate limiter (`5`–`100 MB/s` or `Unlimited`), storage-aware concurrency (`1` worker for rotational HDDs / `3` workers for external SSDs via `/sys/block/*/queue/rotational`), and per-profile auto-sync interval schedules.
+- **Zero-Knowledge Vault Encryption:** Optional streaming per-chunk **ChaCha20-Poly1305 + Argon2id** encryption (`*.brosync.enc`) decryptable in the GUI Settings modal or cross-OS via `brosync-cli decrypt`.
+- **Cross-Platform CI/CD:** GitHub Actions matrix ([ci-release.yml](.github/workflows/ci-release.yml)) testing `brosync-core` + `brosync-cli` + frontend and building release bundles for Linux, macOS, and Windows on every `v*` tag.
 
 ---
 
@@ -49,21 +53,30 @@ BroSync is structured as a Cargo workspace with the pure Rust sync engine cleanl
 
 ```text
 BroSync/
-├── Cargo.toml                 # Cargo workspace (resolver = "3", MSRV 1.86)
+├── Cargo.toml                     # Cargo workspace (resolver = "3", MSRV 1.86)
 ├── crates/
-│   └── brosync-core/          # Pure Rust engine (zero Tauri dependencies)
-│       └── src/
-│           ├── models.rs      # Domain types & serde IPC models
-│           ├── ignore.rs      # globset built-in + custom ignore matcher
-│           ├── drives.rs      # /proc/mounts octal decoder, statvfs, Android GVFS MTP
-│           ├── scanner.rs     # Metadata-only walkdir (skips symlinks/FIFOs/sockets)
-│           ├── differ.rs      # Smart diff, lazy BLAKE3, FAT32/exFAT/NTFS checks
-│           └── executor.rs    # Atomic copy, syncfs flush, circuit breaker, Trash
-├── src-tauri/                 # Tauri v2 desktop bridge & IPC commands
-├── src/                       # React 19 + TypeScript + Tailwind CSS v4 frontend
+│   ├── brosync-core/              # Pure Rust engine (zero Tauri dependencies)
+│   │   └── src/
+│   │       ├── models.rs          # Domain types & serde IPC models
+│   │       ├── ignore.rs          # globset built-in + custom ignore matcher
+│   │       ├── drives.rs          # /proc/mounts, UUID/serial, HDD/SSD, Android MTP
+│   │       ├── scanner.rs         # Metadata-only walkdir (skips symlinks/FIFOs/sockets)
+│   │       ├── differ.rs          # Smart diff, lazy BLAKE3, FAT32/exFAT/NTFS checks
+│   │       ├── rename.rs          # Two-stage Move/Rename detection (1-to-many safe)
+│   │       ├── versioning.rs      # _BroSync_Archive snapshots, retention & restore
+│   │       ├── catalog.rs         # SQLite + FTS5 offline drive catalog & duplicate finder
+│   │       ├── crypto.rs          # ChaCha20-Poly1305 + Argon2id streaming vault
+│   │       ├── profiles.rs        # Saved backup profiles & dynamic UUID resolution
+│   │       ├── history.rs         # Run history & JSON/CSV/TXT report exporters
+│   │       └── executor.rs        # Atomic/resumable copy, throttling, SSD workers, flush
+│   └── brosync-cli/               # Headless companion CLI (clap + indicatif)
+├── src-tauri/                     # Tauri v2 desktop bridge, hotplug watcher & rolling logs
+├── src/                           # React 19 + TypeScript + Tailwind CSS v4 frontend
+├── .github/workflows/
+│   └── ci-release.yml             # Cross-platform CI tests & release bundles
 └── docs/
-    ├── PLAN_MVP.md            # Phase 1 architecture & verification blueprint
-    └── ROADMAP_NEXT_PHASES.md # Phases 2–4 roadmap & technical design
+    ├── PLAN_MVP.md                # Phase 1 architecture & verification blueprint
+    └── ROADMAP_NEXT_PHASES.md     # Phases 2–4 roadmap & technical design
 ```
 
 ---
@@ -87,8 +100,11 @@ npm run tauri dev
 
 ### 3. Run Tests & Production Build
 ```bash
-# Run Rust core unit & integration tests (17 tests)
+# Run Rust core unit & integration tests (33 tests)
 cargo test -p brosync-core
+
+# Build companion headless CLI
+cargo build -p brosync-cli --release
 
 # Typecheck and build frontend
 npx tsc --noEmit && npm run build
@@ -98,22 +114,34 @@ npx tauri build --no-bundle
 ```
 
 ### 4. Local Linux Installation (No `sudo` Required)
-After building the release binary (`target/release/brosync`):
+After building both release binaries (`target/release/brosync` & `target/release/brosync-cli`):
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/applications
 cp target/release/brosync ~/.local/bin/brosync
-chmod +x ~/.local/bin/brosync
+cp target/release/brosync-cli ~/.local/bin/brosync-cli
+chmod +x ~/.local/bin/brosync ~/.local/bin/brosync-cli
 cp src-tauri/icons/icon.png ~/.local/share/icons/hicolor/128x128/apps/brosync.png
 ```
 
 ---
 
-## Roadmap
+## Companion CLI Usage (`brosync-cli`)
 
-- **Phase 1 (MVP — Done):** Virtualized Smart Diff tree, Fast/Size-Only/Lazy-BLAKE3 comparison, Safe Copy & Mirror modes, Linux USB drive + Android MTP (GVFS) detection, FS compatibility checks, atomic copy + `syncfs`, disconnect circuit breaker, Trash guardrail, Settings menu, and Retry Failed Files.
-- **Phase 2 (Next):** Saved backup profiles, USB drive UUID auto-detection + hotplug notifications, chunk-verified resumable large-file transfers, sync history & rolling logs.
-- **Phase 3:** `_BroSync_Archive` file versioning, Move/Rename detection (with 1-to-many & same-FS safety), SQLite Offline Drive Catalog (FTS5 full-text search across unplugged drives).
-- **Phase 4:** Companion CLI (`brosync-cli`), I/O bandwidth throttling + SSD adaptive concurrency, optional zero-knowledge folder encryption, Windows & macOS releases.
+```bash
+brosync-cli drives                                       # List mounted USB drives (HDD/SSD) & Android MTP
+brosync-cli diff ~/Photos /media/WD/Photos               # Colored diff preview
+brosync-cli run --profile "Work Projects" --throttle 50  # Run saved profile with 50 MB/s cap
+brosync-cli search "invoice_2026"                        # Search offline SQLite FTS5 drive catalog
+brosync-cli index /media/user/WD_2TB                     # Index a mounted drive into the catalog
+brosync-cli decrypt /media/WD/Vault ~/Restored --passphrase "secret"
+```
+
+## Roadmap Status
+
+- [x] **Phase 1 (MVP):** Virtualized Smart Diff tree, Fast/Size-Only/Lazy-BLAKE3 comparison, Safe Copy & Mirror, USB + Android MTP detection, FS compatibility checks, atomic copy + `syncfs`, circuit breaker, Trash guardrail, Retry Failed.
+- [x] **Phase 2:** Saved backup profiles, USB drive UUID auto-detection + hotplug watcher & desktop notifications, chunk-verified resumable copy, post-copy BLAKE3 verify, backup history + JSON/CSV/TXT export & rolling logs.
+- [x] **Phase 3:** `_BroSync_Archive` file versioning + retention + Restore UI, two-stage Move/Rename detection, SQLite + FTS5 Offline Drive Catalog & Cross-Drive Duplicate Finder.
+- [x] **Phase 4:** Companion CLI (`brosync-cli`), Token-Bucket I/O throttling + SSD adaptive concurrency, auto-sync scheduling, ChaCha20-Poly1305 + Argon2id zero-knowledge vault encryption, and GitHub Actions cross-platform release workflow.
 
 See [docs/PLAN_MVP.md](docs/PLAN_MVP.md) and [docs/ROADMAP_NEXT_PHASES.md](docs/ROADMAP_NEXT_PHASES.md) for full technical designs.
