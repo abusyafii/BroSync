@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.svg" alt="BroSync Logo" width="92" height="92" />
+  <img src="src-tauri/icons/icon.png" alt="BroSync Logo" width="96" height="96" />
 </p>
 
 <h1 align="center">BroSync</h1>
