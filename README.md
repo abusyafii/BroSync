@@ -39,7 +39,7 @@
 | **Smart Move & Rename Detection** | Two-stage BLAKE3 fingerprinting pairs reorganized folders/files on the same drive and performs instant `fs::rename` (shown with **Cyan `Moved`** badges) instead of re-copying gigabytes. |
 | **Atomic & Resumable Transfers** | Writes to `.brosync.<name>.tmp`, flushes with `sync_data()`, preserves original `mtime`, atomically renames, and runs `syncfs` before reporting *Safe to Disconnect*. Large files (`>= 100 MiB`) support chunk-verified `.part` resume after disconnects. |
 | **Post-Copy BLAKE3 Verification** | Optional read-back BLAKE3 integrity check after flushing to catch faulty USB cables or failing flash drives. |
-| **Safe Versioning (`_BroSync_Archive`)** | Optionally archives replaced/deleted files into `_BroSync_Archive/<timestamp>/` with retention policies (max versions, max days, max GB) and a built-in **Archive Restore** browser. |
+| **Safe Versioning (`BroSync Archive`)** | Optionally archives replaced/deleted files into `BroSync Archive/<timestamp>/` with retention policies (max versions, max days, max GB) and a built-in **Archive Restore** browser. |
 | **Offline Drive Catalog (SQLite FTS5)** | Automatically indexes backed-up drives so you can search across all **unplugged external drives** in milliseconds and detect **Cross-Drive Duplicates**. |
 | **Saved Profiles & Hotplug Alerts** | Save reusable profiles bound to stable partition UUIDs (survives mount path changes), receive Ubuntu desktop notifications on USB connect, and set per-profile auto-sync reminder intervals. |
 | **Throttling & SSD Concurrency** | Token-bucket bandwidth cap (`5`–`100 MB/s` or unlimited) and storage-aware copy workers (`1` sequential for rotational HDDs, up to `3–4` parallel workers for external SSDs). |
@@ -116,7 +116,7 @@ StartupWMClass=brosync
 
 ### 3. Profiles, Archive Restore & Offline Drive Catalog
 - **Profiles (Bookmark icon):** Save your current Source, Destination, Mode, Ignore Rules, and Schedule. External drives are linked by partition UUID so reconnecting the drive automatically resolves the right path and triggers a notification.
-- **Version Archive (Archive icon):** Browse `_BroSync_Archive` snapshots for the selected Destination and restore any prior file version back to **Destination** or **Source** in one click.
+- **Version Archive (Archive icon):** Browse `BroSync Archive` snapshots for the selected Destination and restore any prior file version back to **Destination** or **Source** in one click.
 - **Offline Drive Catalog (Database icon):** Search files across all previously backed-up drives even when unplugged, re-index any connected drive, or inspect **Cross-Drive Duplicates**.
 - **History (Clock icon):** Review past backup runs, inspect per-file outcomes, and export reports as **JSON**, **CSV**, or **TXT**.
 
@@ -178,7 +178,7 @@ brosync-cli decrypt /media/user/SSD/Vault ~/RestoredTaxes --passphrase "your-pas
 - **Drive-Disconnect Circuit Breaker:** Aborts immediately on `ENODEV`/`EIO`/`EROFS`, missing destination mount, or 5 consecutive I/O errors.
 - **Stale-Diff Protection:** Verifies source metadata before copying or deleting so files that vanish between Scan and Execute are never mistakenly deleted in Mirror mode.
 - **External FS Compatibility Checks:** Automatically flags FAT32 files `>= 4 GiB`, illegal Windows/FAT characters (`: * ? " < > |`), and case-insensitive filename collisions before copying.
-- **Default Ignore Rules:** `.git`, `node_modules`, `.DS_Store`, `Thumbs.db`, `.Trash-*`, `$RECYCLE.BIN`, `.brosync.*.tmp`, `.brosync.*.part`, `.brosync.*.resume.json`, `_BroSync_Archive`.
+- **Default Ignore Rules:** `.git`, `node_modules`, `.DS_Store`, `Thumbs.db`, `.Trash-*`, `$RECYCLE.BIN`, `.brosync.*.tmp`, `.brosync.*.part`, `.brosync.*.resume.json`, `BroSync Archive`.
 
 ### Local Data Paths (Linux)
 - **Saved Profiles:** `~/.config/brosync/profiles.json`

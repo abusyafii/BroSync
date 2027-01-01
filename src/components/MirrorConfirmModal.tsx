@@ -69,11 +69,11 @@ export function MirrorConfirmModal({
             <ArchiveRestore className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
             <div>
               <div className="font-medium text-cyan-200">
-                Safe Archive Active (_BroSync_Archive)
+                Safe Archive Active (BroSync Archive)
               </div>
               <p className="mt-0.5 text-[11px] text-neutral-300">
                 Removed files will be moved into{" "}
-                <code className="text-cyan-200">_BroSync_Archive/&lt;timestamp&gt;/</code> on the
+                <code className="text-cyan-200">BroSync Archive/&lt;timestamp&gt;/</code> on the
                 destination drive so you can restore them anytime.
               </p>
             </div>

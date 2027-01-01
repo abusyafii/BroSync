@@ -866,7 +866,7 @@ export default function App() {
             type="button"
             disabled={busy}
             onClick={() => setArchiveOpen(true)}
-            title="Version Archive (_BroSync_Archive) & Restore"
+            title="Version Archive (BroSync Archive) & Restore"
             aria-label="Open Archive Versions"
             className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
           >
@@ -959,7 +959,7 @@ export default function App() {
             <strong>Mirror Mode active:</strong> Selected{" "}
             <span className="font-semibold text-rose-300">Destination-Only</span> files will be{" "}
             {archiveBeforeOverwrite
-              ? "archived to _BroSync_Archive"
+              ? "archived to BroSync Archive"
               : useTrash
                 ? "moved to Linux Trash"
                 : "permanently deleted"}

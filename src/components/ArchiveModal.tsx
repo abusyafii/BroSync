@@ -89,7 +89,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
           <div className="flex items-center gap-2.5">
             <ArchiveRestore className="h-4 w-4 text-cyan-400" />
             <h2 className="text-sm font-semibold text-neutral-100">
-              Version Archive (_BroSync_Archive)
+              Version Archive (BroSync Archive)
             </h2>
             <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
               {versions.length} versions
@@ -155,14 +155,14 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
           {!destPath.trim() ? (
             <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
               Select a Destination folder in the bottom split panel to browse its{" "}
-              <code className="text-neutral-300">_BroSync_Archive</code> snapshots.
+              <code className="text-neutral-300">BroSync Archive</code> snapshots.
             </div>
           ) : loading ? (
             <div className="p-8 text-center text-neutral-400">Scanning archive snapshots...</div>
           ) : filtered.length === 0 ? (
             <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
               No archived versions found in{" "}
-              <code className="text-neutral-300">_BroSync_Archive</code>. Enable{" "}
+              <code className="text-neutral-300">BroSync Archive</code>. Enable{" "}
               <strong className="text-neutral-300">Archive replaced/deleted files</strong> in
               Settings to keep recoverable snapshots before overwrites.
             </div>

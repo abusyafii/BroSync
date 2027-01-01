@@ -69,7 +69,7 @@ export async function getDefaultIgnorePatterns(): Promise<string[]> {
       ".brosync.*.tmp",
       ".brosync.*.part",
       ".brosync.*.resume.json",
-      "_BroSync_Archive",
+      "BroSync Archive",
     ];
   }
   return invoke<string[]>("get_default_ignore_patterns");

@@ -390,11 +390,11 @@ export function SettingsModal({
                   <div>
                     <div className="flex items-center gap-1.5 font-medium text-neutral-100">
                       <ArchiveRestore className="h-3.5 w-3.5 text-cyan-400" />
-                      Archive replaced/deleted files (_BroSync_Archive)
+                      Archive replaced/deleted files (BroSync Archive)
                     </div>
                     <div className="text-[11px] text-neutral-400">
                       Moves previous versions into{" "}
-                      <code className="text-neutral-300">_BroSync_Archive/&lt;timestamp&gt;/</code>{" "}
+                      <code className="text-neutral-300">BroSync Archive/&lt;timestamp&gt;/</code>{" "}
                       before overwriting or deleting so you can restore anytime.
                     </div>
                   </div>
@@ -576,12 +576,7 @@ export function SettingsModal({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <BroSyncLogo className="h-7 w-7" />
-                <div>
-                  <div className="font-semibold text-neutral-100">BroSync</div>
-                  <div className="text-[11px] text-neutral-400">
-                    Obsidian &amp; Silver · One-Way Backup Engine
-                  </div>
-                </div>
+                <div className="font-semibold text-neutral-100">BroSync</div>
               </div>
               <span className="rounded border border-neutral-800 bg-[#181818] px-2 py-0.5 font-mono text-[10px] text-neutral-300">
                 v1.0.0

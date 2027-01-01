@@ -14,7 +14,7 @@ pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
     ".brosync.*.tmp",
     ".brosync.*.part",
     ".brosync.*.resume.json",
-    "_BroSync_Archive",
+    "BroSync Archive",
 ];
 
 #[derive(Debug, Clone)]
@@ -100,7 +100,7 @@ mod tests {
         assert!(matcher.is_ignored(Path::new("nested/.brosync.video.mp4.tmp")));
         assert!(matcher.is_ignored(Path::new(".brosync.archive.zip.part")));
         assert!(matcher.is_ignored(Path::new(".brosync.archive.zip.resume.json")));
-        assert!(matcher.is_ignored(Path::new("_BroSync_Archive/2026-01-01/doc.txt")));
+        assert!(matcher.is_ignored(Path::new("BroSync Archive/2026-01-01/doc.txt")));
         assert!(matcher.is_ignored(Path::new("project/node_modules/pkg/index.js")));
         assert!(matcher.is_ignored(Path::new(".git/HEAD")));
         assert!(matcher.is_ignored(Path::new(".Trash-1000/file.txt")));

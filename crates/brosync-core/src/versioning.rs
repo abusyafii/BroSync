@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 use crate::models::{ArchiveRetentionPolicy, ArchivedVersion, CoreError};
 
-pub const ARCHIVE_DIR_NAME: &str = "_BroSync_Archive";
+pub const ARCHIVE_DIR_NAME: &str = "BroSync Archive";
 
 /// Format a snapshot directory name as `YYYY-MM-DD_HHMMSS` (UTC) without external date crates.
 pub fn format_snapshot_timestamp(unix_secs: i64) -> String {
@@ -42,7 +42,7 @@ pub fn current_snapshot_id() -> String {
     format_snapshot_timestamp(secs)
 }
 
-/// Move an existing file in `dest_root` into `<dest_root>/_BroSync_Archive/<snapshot_id>/<relative_path>`.
+/// Move an existing file in `dest_root` into `<dest_root>/BroSync Archive/<snapshot_id>/<relative_path>`.
 pub fn archive_existing_file(
     dest_root: &Path,
     relative_path: &str,
@@ -78,7 +78,7 @@ pub fn archive_existing_file(
     }
 }
 
-/// List all archived versions under `<dest_root>/_BroSync_Archive`, newest snapshots first.
+/// List all archived versions under `<dest_root>/BroSync Archive`, newest snapshots first.
 pub fn list_archived_versions(dest_root: &Path) -> Result<Vec<ArchivedVersion>, CoreError> {
     let archive_root = dest_root.join(ARCHIVE_DIR_NAME);
     if !archive_root.is_dir() {
@@ -197,7 +197,7 @@ fn prune_empty_archive_dirs(root: &Path) {
     }
 }
 
-/// Apply retention policy (`max_versions_per_file`, `max_age_days`, `max_total_bytes`) to `_BroSync_Archive`.
+/// Apply retention policy (`max_versions_per_file`, `max_age_days`, `max_total_bytes`) to `BroSync Archive`.
 pub fn prune_archive(
     dest_root: &Path,
     policy: &ArchiveRetentionPolicy,

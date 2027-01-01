@@ -316,7 +316,7 @@ fn compute_required_free_bytes(
             }
             SyncActionKind::OverwriteModified => {
                 if archive_before_overwrite {
-                    // Archived old file remains on the same drive inside _BroSync_Archive
+                    // Archived old file remains on the same drive inside BroSync Archive
                     net_delta += src_sz as i128;
                 } else {
                     let dst_sz = fs::metadata(dst_root.join(&item.relative_path))
@@ -1604,7 +1604,7 @@ where
         );
     }
 
-    // Phase 3.5: Prune old _BroSync_Archive snapshots according to retention policy
+    // Phase 3.5: Prune old BroSync Archive snapshots according to retention policy
     if report.archived_count > 0 && !report.cancelled && report.aborted_reason.is_none() {
         let policy = request.archive_retention.clone().unwrap_or_default();
         let _ = prune_archive(dst_root, &policy);

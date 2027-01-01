@@ -49,7 +49,7 @@ export function ProgressModal({
     progress?.stage === "moving"
       ? "Renaming moved files on drive..."
       : progress?.stage === "archiving"
-        ? "Archiving previous version to _BroSync_Archive..."
+        ? "Archiving previous version to BroSync Archive..."
         : progress?.stage === "deleting"
           ? "Removing Destination-Only files"
           : progress?.stage === "verifying"
@@ -205,7 +205,7 @@ export function ProgressModal({
                 )}
                 {report.archivedCount > 0 && (
                   <span className="rounded border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-neutral-200">
-                    Archived to _BroSync_Archive: <strong>{report.archivedCount}</strong>
+                    Archived to BroSync Archive: <strong>{report.archivedCount}</strong>
                   </span>
                 )}
                 {report.resumedCount > 0 && (
