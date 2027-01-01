@@ -34,7 +34,7 @@ export function PathSelectorBar({
       {/* Bottom 2-Column Splitview: Source <-> Destination */}
       <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2.5">
         <div className="min-w-0">
-          <label className="mb-1 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+          <label className="mb-1.5 flex h-4 items-center justify-between text-[11px] font-medium uppercase tracking-wider text-neutral-400">
             <span>Source (From)</span>
             {sourcePath.includes("/gvfs/mtp:") && (
               <span className="inline-flex items-center gap-1 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-semibold normal-case text-neutral-200">
@@ -48,14 +48,14 @@ export function PathSelectorBar({
               value={sourcePath}
               disabled={disabled}
               onChange={(e) => onSourceChange(e.target.value)}
-              placeholder="/home/user/Photos or Android MTP folder..."
-              className="w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
+              placeholder="Select source folder..."
+              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="button"
               disabled={disabled}
               onClick={onBrowseSource}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
             >
               <FolderOpen className="h-3.5 w-3.5 text-neutral-300" />
               Browse
@@ -68,13 +68,13 @@ export function PathSelectorBar({
           disabled={disabled || (!sourcePath && !destPath)}
           onClick={onSwapPaths}
           title="Swap Source and Destination"
-          className="mb-0.5 flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1C1C1C] text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-40"
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1C1C1C] text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-40"
         >
           <ArrowLeftRight className="h-3.5 w-3.5" />
         </button>
 
         <div className="min-w-0">
-          <label className="mb-1 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+          <label className="mb-1.5 flex h-4 items-center justify-between text-[11px] font-medium uppercase tracking-wider text-neutral-400">
             <span>Destination (Backup To)</span>
             {destPath.includes("/gvfs/mtp:") && (
               <span className="inline-flex items-center gap-1 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-semibold normal-case text-neutral-200">
@@ -88,14 +88,14 @@ export function PathSelectorBar({
               value={destPath}
               disabled={disabled}
               onChange={(e) => onDestChange(e.target.value)}
-              placeholder="/media/user/ExternalDrive/Backup..."
-              className="w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
+              placeholder="Select destination folder..."
+              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="button"
               disabled={disabled}
               onClick={onBrowseDest}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
             >
               <FolderOpen className="h-3.5 w-3.5 text-neutral-300" />
               Browse

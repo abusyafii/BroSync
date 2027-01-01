@@ -200,7 +200,7 @@ export function ProfilesModal({
                     <select
                       value={scheduleHours}
                       onChange={(e) => setScheduleHours(Number(e.target.value) || 0)}
-                      className="rounded border border-neutral-800 bg-[#0A0A0A] px-1.5 py-0.5 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
+                      className="cursor-pointer rounded border border-neutral-800 bg-[#0A0A0A] py-0.5 pl-2 pr-7 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
                     >
                       <option value={0}>Manual</option>
                       <option value={6}>Every 6h</option>

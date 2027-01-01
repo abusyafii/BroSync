@@ -3,8 +3,6 @@ import type { CompareMethod, SyncMode } from "../types/brosync";
 const STORAGE_KEY = "brosync.mvp.preferences.v1";
 
 export interface StoredPreferences {
-  sourcePath: string;
-  destPath: string;
   syncMode: SyncMode;
   compareMethod: CompareMethod;
   customIgnorePatterns: string[];
@@ -20,8 +18,6 @@ export interface StoredPreferences {
 }
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
-  sourcePath: "",
-  destPath: "",
   syncMode: "safeCopy",
   compareMethod: "fastMetadata",
   customIgnorePatterns: [],
@@ -42,8 +38,6 @@ export function loadPreferences(): StoredPreferences {
     if (!raw) return DEFAULT_PREFERENCES;
     const parsed = JSON.parse(raw) as Partial<StoredPreferences>;
     return {
-      sourcePath: typeof parsed.sourcePath === "string" ? parsed.sourcePath : "",
-      destPath: typeof parsed.destPath === "string" ? parsed.destPath : "",
       syncMode: parsed.syncMode === "mirror" ? "mirror" : "safeCopy",
       compareMethod:
         parsed.compareMethod === "contentHash" || parsed.compareMethod === "sizeOnly"

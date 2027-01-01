@@ -201,7 +201,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                 <select
                   value={driveFilter}
                   onChange={(e) => setDriveFilter(e.target.value)}
-                  className="rounded-md border border-neutral-800 bg-[#0A0A0A] px-2.5 py-2 text-xs text-neutral-200 focus:border-neutral-400 focus:outline-none"
+                  className="cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-2 pl-2.5 pr-8 text-xs text-neutral-200 focus:border-neutral-400 focus:outline-none"
                 >
                   <option value="">All drives</option>
                   {catalogDrives.map((d) => (

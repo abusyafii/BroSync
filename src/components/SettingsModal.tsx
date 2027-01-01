@@ -456,7 +456,7 @@ export function SettingsModal({
                   disabled={disabled}
                   value={draftThrottle}
                   onChange={(e) => setDraftThrottle(Number(e.target.value) || 0)}
-                  className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value={0}>Unlimited</option>
                   <option value={100}>100 MB/s</option>
@@ -475,7 +475,7 @@ export function SettingsModal({
                   disabled={disabled}
                   value={draftWorkers}
                   onChange={(e) => setDraftWorkers(Number(e.target.value) || 0)}
-                  className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value={0}>Auto (1 HDD / 3 SSD)</option>
                   <option value={1}>1 Worker (Sequential)</option>

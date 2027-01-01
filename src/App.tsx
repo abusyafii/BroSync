@@ -8,6 +8,7 @@ import {
   Database,
   History,
   Loader2,
+  RotateCcw,
   ScanSearch,
   Settings,
   ShieldCheck,
@@ -77,8 +78,8 @@ const ALL_STATUSES: DiffStatus[] = ["new", "modified", "moved", "identical", "de
 export default function App() {
   const initialPrefs = useMemo(() => loadPreferences(), []);
 
-  const [sourcePath, setSourcePath] = useState(initialPrefs.sourcePath);
-  const [destPath, setDestPath] = useState(initialPrefs.destPath);
+  const [sourcePath, setSourcePath] = useState("");
+  const [destPath, setDestPath] = useState("");
   const [syncMode, setSyncMode] = useState<SyncMode>(initialPrefs.syncMode);
   const [compareMethod, setCompareMethod] = useState<CompareMethod>(initialPrefs.compareMethod);
   const [customIgnorePatterns, setCustomIgnorePatterns] = useState<string[]>(
@@ -133,8 +134,6 @@ export default function App() {
 
   useEffect(() => {
     savePreferences({
-      sourcePath,
-      destPath,
       syncMode,
       compareMethod,
       customIgnorePatterns,
@@ -149,8 +148,6 @@ export default function App() {
       parallelWorkers,
     });
   }, [
-    sourcePath,
-    destPath,
     syncMode,
     compareMethod,
     customIgnorePatterns,
@@ -267,6 +264,20 @@ export default function App() {
     setDestPath(sourcePath);
     setActiveProfile(null);
     setScanResult(null);
+  };
+
+  const handleClearWorkspace = () => {
+    setSourcePath("");
+    setDestPath("");
+    setActiveProfile(null);
+    setScanResult(null);
+    setScanProgress(null);
+    setSelectedPaths(new Set());
+    setExpandedFolders(new Set());
+    setSearchQuery("");
+    setErrorBanner(null);
+    setHotplugNotice(null);
+    setSyncReport(null);
   };
 
   const runScanWithParams = useCallback(
@@ -661,15 +672,34 @@ export default function App() {
 
   const busy = isScanning || isSyncing;
   const canScan = sourcePath.trim().length > 0 && destPath.trim().length > 0;
+  const canClear =
+    !busy &&
+    (sourcePath.length > 0 ||
+      destPath.length > 0 ||
+      scanResult !== null ||
+      activeProfile !== null ||
+      errorBanner !== null);
   const isMtpActive =
     sourcePath.includes("/gvfs/mtp:") || destPath.includes("/gvfs/mtp:");
 
-  const compareBadgeLabel =
+  const compareFooterMeta =
     compareMethod === "sizeOnly"
-      ? "Size Only"
+      ? {
+          label: "Size Only (MTP)",
+          badge: "border-cyan-500/30 bg-cyan-500/10 text-cyan-300",
+          dot: "bg-cyan-400",
+        }
       : compareMethod === "contentHash"
-        ? "BLAKE3"
-        : "Fast";
+        ? {
+            label: "BLAKE3",
+            badge: "border-violet-500/30 bg-violet-500/10 text-violet-300",
+            dot: "bg-violet-400",
+          }
+        : {
+            label: "Fast",
+            badge: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+            dot: "bg-sky-400",
+          };
 
   const scanPhaseLabel =
     scanProgress?.phase === "scanningSource"
@@ -736,8 +766,8 @@ export default function App() {
           )}
         </div>
 
-        {/* Center: Mode Toggle (Green Safe Copy / Red Mirror) + Compare Pill */}
-        <div className="flex items-center justify-center gap-2">
+        {/* Center: Mode Toggle (Green Safe Copy / Red Mirror) */}
+        <div className="flex items-center justify-center">
           <div className="inline-flex rounded-md border border-neutral-800 bg-[#0B0B0B] p-0.5 text-xs">
             <button
               type="button"
@@ -774,20 +804,9 @@ export default function App() {
               Mirror
             </button>
           </div>
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setSettingsOpen(true)}
-            title="Configure compare method, move detection, archive, and ignore rules"
-            className="rounded-md border border-neutral-800 bg-[#1A1A1A] px-2.5 py-1 text-[11px] font-medium text-neutral-300 hover:border-neutral-700 hover:text-white disabled:opacity-50"
-          >
-            {compareBadgeLabel}
-            {archiveBeforeOverwrite && " · Archive"}
-          </button>
         </div>
 
-        {/* Right: Scan + Catalog + Archive + Profiles + History + Settings */}
+        {/* Right: Clear + Scan + Catalog + Archive + Profiles + History + Settings */}
         <div className="flex items-center justify-end gap-1.5">
           {isScanning && scanProgress && (
             <div className="mr-1 flex max-w-[140px] items-center gap-1.5 text-xs text-neutral-300">
@@ -808,15 +827,28 @@ export default function App() {
               Cancel
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={!canScan || busy}
-              onClick={handleScan}
-              className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <ScanSearch className="h-3.5 w-3.5" />
-              Scan &amp; Compare
-            </button>
+            <>
+              {canClear && (
+                <button
+                  type="button"
+                  onClick={handleClearWorkspace}
+                  title="Clear paths and diff results to reset workspace"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1A1A1A] px-2.5 text-xs font-medium text-neutral-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canScan || busy}
+                onClick={handleScan}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-100 px-3 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ScanSearch className="h-3.5 w-3.5" />
+                Scan &amp; Compare
+              </button>
+            </>
           )}
 
           <button
@@ -1053,66 +1085,96 @@ export default function App() {
       )}
 
       {/* Always-Visible Slim Footer Status Bar */}
-      <div className="flex select-none items-center justify-between gap-4 border-t border-neutral-800/90 bg-[#090909] px-4 py-1 text-[11px] text-neutral-400">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-neutral-300">
+      <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/90 bg-[#080808] px-4 py-1.5 text-[11px] text-neutral-400">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {/* Operational Status Pill */}
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800 bg-[#121212] px-2.5 py-0.5 text-neutral-200">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusBarState.dot}`} />
-            <span className="truncate">{statusBarState.text}</span>
+            <span className="truncate font-medium">{statusBarState.text}</span>
           </span>
-          <span className="text-neutral-700">|</span>
+
+          {/* Sync Mode Indicator */}
           <span
-            className={`font-medium ${
-              syncMode === "mirror" ? "text-rose-400" : "text-emerald-400"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium ${
+              syncMode === "mirror"
+                ? "border-rose-500/35 bg-rose-500/12 text-rose-300"
+                : "border-emerald-500/35 bg-emerald-500/12 text-emerald-300"
             }`}
           >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                syncMode === "mirror" ? "bg-rose-400" : "bg-emerald-400"
+              }`}
+            />
             {syncMode === "mirror" ? "Mirror" : "Safe Copy"}
           </span>
-          <span className="text-neutral-700">·</span>
-          <span>Compare: {compareBadgeLabel}</span>
+
+          {/* Compare Method Indicator (click to adjust in Settings) */}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setSettingsOpen(true)}
+            title="Click to configure comparison method and backup options"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium transition-opacity hover:opacity-90 disabled:opacity-60 ${compareFooterMeta.badge}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${compareFooterMeta.dot}`} />
+            Compare: {compareFooterMeta.label}
+          </button>
+
           {detectMoves && (
-            <>
-              <span className="text-neutral-700">·</span>
-              <span className="text-cyan-400">Move Detect</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+              Move Detect
+            </span>
           )}
           {archiveBeforeOverwrite && (
-            <>
-              <span className="text-neutral-700">·</span>
-              <span className="text-cyan-300">Archive ON</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-medium text-teal-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+              Archive
+            </span>
           )}
           {verifyAfterCopy && (
-            <>
-              <span className="text-neutral-700">·</span>
-              <span className="text-emerald-400">Verify</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              BLAKE3 Verify
+            </span>
           )}
           {throttleMbPerSec > 0 && (
-            <>
-              <span className="text-neutral-700">·</span>
-              <span className="text-amber-300">{throttleMbPerSec} MB/s cap</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              {throttleMbPerSec} MB/s cap
+            </span>
           )}
           {encryptPassphrase.trim().length > 0 && (
-            <>
-              <span className="text-neutral-700">·</span>
-              <span className="text-violet-400">Vault Encrypted</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 font-medium text-violet-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+              Vault Encrypted
+            </span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3">
-          <span>{drives.length === 1 ? "1 device" : `${drives.length} devices`}</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${
+              drives.length > 0
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                : "border-neutral-800 bg-[#121212] text-neutral-400"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                drives.length > 0 ? "bg-emerald-400" : "bg-neutral-600"
+              }`}
+            />
+            {drives.length === 1 ? "1 device" : `${drives.length} devices`}
+          </span>
           {scanResult && scanResult.destTotalBytes > 0 && (
-            <>
-              <span className="text-neutral-700">|</span>
-              <span>
-                Dest {scanResult.destFsType}: {formatBytes(scanResult.destFreeBytes)} free
-              </span>
-            </>
+            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800 bg-[#121212] px-2 py-0.5 text-neutral-300">
+              <span className="uppercase text-neutral-500">{scanResult.destFsType}</span>
+              <span>{formatBytes(scanResult.destFreeBytes)} free</span>
+            </span>
           )}
-          <span className="text-neutral-700">|</span>
-          <span className="font-mono text-neutral-500">v1.0.0</span>
+          <span className="font-mono text-[10px] text-neutral-500">v1.0.0</span>
         </div>
       </div>
 
