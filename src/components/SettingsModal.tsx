@@ -294,11 +294,11 @@ export function SettingsModal({
                     onClick={() => setDraftSyncMode("safeCopy")}
                     className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium transition-colors ${
                       draftSyncMode === "safeCopy"
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "text-neutral-400 hover:text-emerald-300"
+                        ? "border border-emerald-700/45 bg-emerald-950/85 text-emerald-200/95"
+                        : "border border-transparent text-neutral-400 hover:text-neutral-200"
                     }`}
                   >
-                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/85" />
                     Safe Copy
                   </button>
                   <button
@@ -307,11 +307,11 @@ export function SettingsModal({
                     onClick={() => setDraftSyncMode("mirror")}
                     className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium transition-colors ${
                       draftSyncMode === "mirror"
-                        ? "bg-rose-600 text-white shadow-sm"
-                        : "text-neutral-400 hover:text-rose-300"
+                        ? "border border-rose-700/45 bg-rose-950/85 text-rose-200/95"
+                        : "border border-transparent text-neutral-400 hover:text-neutral-200"
                     }`}
                   >
-                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-400/85" />
                     Mirror
                   </button>
                 </div>

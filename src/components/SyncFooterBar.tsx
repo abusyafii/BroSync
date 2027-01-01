@@ -105,8 +105,8 @@ export function SyncFooterBar({
         onClick={onStartBackup}
         className={`inline-flex items-center gap-2 rounded-md px-5 py-1.5 text-xs font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
           syncMode === "mirror" && selectedDeleteCount > 0
-            ? "bg-rose-600 text-white hover:bg-rose-500"
-            : "bg-neutral-100 text-neutral-950 hover:bg-white"
+            ? "border border-rose-700/55 bg-rose-950/90 text-rose-200 hover:bg-rose-900/90"
+            : "bg-neutral-200 text-neutral-950 hover:bg-white"
         }`}
       >
         <Play className="h-3.5 w-3.5 fill-current" />

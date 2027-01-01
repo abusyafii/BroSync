@@ -686,19 +686,16 @@ export default function App() {
     compareMethod === "sizeOnly"
       ? {
           label: "Size Only (MTP)",
-          badge: "border-cyan-500/30 bg-cyan-500/10 text-cyan-300",
-          dot: "bg-cyan-400",
+          dot: "bg-cyan-500/75",
         }
       : compareMethod === "contentHash"
         ? {
             label: "BLAKE3",
-            badge: "border-violet-500/30 bg-violet-500/10 text-violet-300",
-            dot: "bg-violet-400",
+            dot: "bg-violet-500/75",
           }
         : {
             label: "Fast",
-            badge: "border-sky-500/30 bg-sky-500/10 text-sky-300",
-            dot: "bg-sky-400",
+            dot: "bg-sky-500/75",
           };
 
   const scanPhaseLabel =
@@ -714,7 +711,7 @@ export default function App() {
 
   const statusBarState = isSyncing
     ? {
-        dot: "bg-amber-400 animate-pulse",
+        dot: "bg-amber-500/80 animate-pulse",
         text:
           syncProgress?.stage === "moving"
             ? "Renaming moved files..."
@@ -730,14 +727,14 @@ export default function App() {
       }
     : isScanning
       ? {
-          dot: "bg-sky-400 animate-pulse",
+          dot: "bg-sky-500/80 animate-pulse",
           text: `Scanning ${scanPhaseLabel} (${scanProgress?.filesScanned.toLocaleString() ?? 0} files)`,
         }
       : errorBanner
-        ? { dot: "bg-rose-500", text: "Attention required" }
+        ? { dot: "bg-rose-500/80", text: "Attention required" }
         : scanResult
           ? {
-              dot: "bg-emerald-400",
+              dot: "bg-emerald-500/80",
               text: `Diff ready · ${scanResult.entries.length.toLocaleString()} files scanned`,
             }
           : { dot: "bg-neutral-500", text: "Ready" };
@@ -766,22 +763,22 @@ export default function App() {
           )}
         </div>
 
-        {/* Center: Mode Toggle (Green Safe Copy / Red Mirror) */}
-        <div className="flex items-center justify-center">
-          <div className="inline-flex rounded-md border border-neutral-800 bg-[#0B0B0B] p-0.5 text-xs">
+        {/* Center: Mode Toggle (Matte Safe Copy / Mirror) + Compare Method Dropdown */}
+        <div className="flex items-center justify-center gap-2">
+          <div className="inline-flex h-8 items-center rounded-md border border-neutral-800 bg-[#0B0B0B] p-0.5 text-xs">
             <button
               type="button"
               disabled={busy}
               onClick={() => handleSyncModeChange("safeCopy")}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-semibold transition-colors ${
+              className={`inline-flex h-full items-center gap-1.5 rounded px-2.5 font-medium transition-colors ${
                 syncMode === "safeCopy"
-                  ? "bg-emerald-600 text-white shadow-sm"
-                  : "text-neutral-400 hover:text-emerald-300"
+                  ? "border border-emerald-700/45 bg-emerald-950/85 text-emerald-200/95"
+                  : "border border-transparent text-neutral-400 hover:text-neutral-200"
               }`}
             >
               <ShieldCheck
                 className={`h-3.5 w-3.5 ${
-                  syncMode === "safeCopy" ? "text-white" : "text-emerald-500/80"
+                  syncMode === "safeCopy" ? "text-emerald-400/90" : "text-emerald-600/65"
                 }`}
               />
               Safe Copy
@@ -790,20 +787,33 @@ export default function App() {
               type="button"
               disabled={busy}
               onClick={() => handleSyncModeChange("mirror")}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-semibold transition-colors ${
+              className={`inline-flex h-full items-center gap-1.5 rounded px-2.5 font-medium transition-colors ${
                 syncMode === "mirror"
-                  ? "bg-rose-600 text-white shadow-sm"
-                  : "text-neutral-400 hover:text-rose-300"
+                  ? "border border-rose-700/45 bg-rose-950/85 text-rose-200/95"
+                  : "border border-transparent text-neutral-400 hover:text-neutral-200"
               }`}
             >
               <AlertTriangle
                 className={`h-3.5 w-3.5 ${
-                  syncMode === "mirror" ? "text-white" : "text-rose-500/80"
+                  syncMode === "mirror" ? "text-rose-400/90" : "text-rose-600/65"
                 }`}
               />
               Mirror
             </button>
           </div>
+
+          <select
+            aria-label="Compare method"
+            title="Comparison method"
+            disabled={busy}
+            value={compareMethod}
+            onChange={(e) => setCompareMethod(e.target.value as CompareMethod)}
+            className="h-8 cursor-pointer rounded-md border border-neutral-800 bg-[#0B0B0B] pl-2.5 pr-7 text-xs font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 focus:border-neutral-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="fastMetadata">Fast (Metadata)</option>
+            <option value="sizeOnly">Size Only (MTP)</option>
+            <option value="contentHash">Deep (BLAKE3)</option>
+          </select>
         </div>
 
         {/* Right: Clear + Scan + Catalog + Archive + Profiles + History + Settings */}
@@ -936,7 +946,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleHotplugOpen}
-              className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+              className="rounded-md border border-emerald-700/50 bg-emerald-950/90 px-3 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/90"
             >
               Load &amp; Scan
             </button>
@@ -1084,92 +1094,86 @@ export default function App() {
         />
       )}
 
-      {/* Always-Visible Slim Footer Status Bar */}
-      <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/90 bg-[#080808] px-4 py-1.5 text-[11px] text-neutral-400">
+      {/* Always-Visible Slim Matte Footer Status Bar */}
+      <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/80 bg-[#090909] px-4 py-1.5 text-[11px] text-neutral-400">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {/* Operational Status Pill */}
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800 bg-[#121212] px-2.5 py-0.5 text-neutral-200">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusBarState.dot}`} />
             <span className="truncate font-medium">{statusBarState.text}</span>
           </span>
 
-          {/* Sync Mode Indicator */}
+          {/* Sync Mode Indicator (Matte) */}
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium ${
-              syncMode === "mirror"
-                ? "border-rose-500/35 bg-rose-500/12 text-rose-300"
-                : "border-emerald-500/35 bg-emerald-500/12 text-emerald-300"
+            className={`inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 font-medium ${
+              syncMode === "mirror" ? "text-rose-300/85" : "text-emerald-300/85"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                syncMode === "mirror" ? "bg-rose-400" : "bg-emerald-400"
+                syncMode === "mirror" ? "bg-rose-500/80" : "bg-emerald-500/80"
               }`}
             />
             {syncMode === "mirror" ? "Mirror" : "Safe Copy"}
           </span>
 
-          {/* Compare Method Indicator (click to adjust in Settings) */}
+          {/* Compare Method Indicator (Matte) */}
           <button
             type="button"
             disabled={busy}
             onClick={() => setSettingsOpen(true)}
             title="Click to configure comparison method and backup options"
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium transition-opacity hover:opacity-90 disabled:opacity-60 ${compareFooterMeta.badge}`}
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 disabled:opacity-60"
           >
             <span className={`h-1.5 w-1.5 rounded-full ${compareFooterMeta.dot}`} />
             Compare: {compareFooterMeta.label}
           </button>
 
           {detectMoves && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-500/75" />
               Move Detect
             </span>
           )}
           {archiveBeforeOverwrite && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-medium text-teal-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-teal-500/75" />
               Archive
             </span>
           )}
           {verifyAfterCopy && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500/75" />
               BLAKE3 Verify
             </span>
           )}
           {throttleMbPerSec > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500/75" />
               {throttleMbPerSec} MB/s cap
             </span>
           )}
           {encryptPassphrase.trim().length > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 font-medium text-violet-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-500/75" />
               Vault Encrypted
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${
-              drives.length > 0
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : "border-neutral-800 bg-[#121212] text-neutral-400"
-            }`}
-          >
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-400">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                drives.length > 0 ? "bg-emerald-400" : "bg-neutral-600"
+                drives.length > 0 ? "bg-emerald-500/80" : "bg-neutral-600"
               }`}
             />
-            {drives.length === 1 ? "1 device" : `${drives.length} devices`}
+            <span className={drives.length > 0 ? "text-neutral-200" : ""}>
+              {drives.length === 1 ? "1 device" : `${drives.length} devices`}
+            </span>
           </span>
           {scanResult && scanResult.destTotalBytes > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800 bg-[#121212] px-2 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
               <span className="uppercase text-neutral-500">{scanResult.destFsType}</span>
               <span>{formatBytes(scanResult.destFreeBytes)} free</span>
             </span>

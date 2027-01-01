@@ -111,7 +111,7 @@ export function MirrorConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            className="rounded-md bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+            className="rounded-md border border-rose-700/55 bg-rose-950/90 px-4 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/90"
           >
             {archiveBeforeOverwrite
               ? "Archive & Sync"
