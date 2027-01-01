@@ -88,7 +88,9 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                         }
                         let last = profile.last_synced_at.unwrap_or(0);
                         let due = now_secs.saturating_sub(last) >= (interval_hrs as i64) * 3600;
-                        if due && notified_schedule.insert(profile.id.clone()) {
+                        if !due {
+                            notified_schedule.remove(&profile.id);
+                        } else if notified_schedule.insert(profile.id.clone()) {
                             let drive_label = resolved
                                 .matched_drive_name
                                 .clone()
@@ -182,6 +184,7 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                                         compare_method: CompareMethod::FastMetadata,
                                         ignore_patterns: profile.ignore_patterns.clone(),
                                         detect_moves: false,
+                                        encrypted_mode: false,
                                     },
                                     &cancel,
                                     |_| {},

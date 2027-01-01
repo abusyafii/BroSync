@@ -108,19 +108,79 @@ export function SettingsModal({
   onCustomIgnoreChange,
   onClose,
 }: SettingsModalProps) {
+  const [draftSyncMode, setDraftSyncMode] = useState<SyncMode>(syncMode);
+  const [draftCompare, setDraftCompare] = useState<CompareMethod>(compareMethod);
+  const [draftUseTrash, setDraftUseTrash] = useState(useTrash);
+  const [draftVerify, setDraftVerify] = useState(verifyAfterCopy);
+  const [draftDetectMoves, setDraftDetectMoves] = useState(detectMoves);
+  const [draftArchive, setDraftArchive] = useState(archiveBeforeOverwrite);
+  const [draftMaxVersions, setDraftMaxVersions] = useState(archiveMaxVersions);
+  const [draftMaxAgeDays, setDraftMaxAgeDays] = useState(archiveMaxAgeDays);
+  const [draftMaxGb, setDraftMaxGb] = useState(archiveMaxGb);
+  const [draftThrottle, setDraftThrottle] = useState(throttleMbPerSec);
+  const [draftWorkers, setDraftWorkers] = useState(parallelWorkers);
+  const [draftPassphrase, setDraftPassphrase] = useState(encryptPassphrase);
   const [draftIgnore, setDraftIgnore] = useState(customIgnorePatterns.join("\n"));
-  const [decryptFeedback, setDecryptFeedback] = useState<string | null>(null);
+  const [decryptFeedback, setDecryptFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [decrypting, setDecrypting] = useState(false);
 
   useEffect(() => {
     if (open) {
+      setDraftSyncMode(syncMode);
+      setDraftCompare(compareMethod);
+      setDraftUseTrash(useTrash);
+      setDraftVerify(verifyAfterCopy);
+      setDraftDetectMoves(detectMoves);
+      setDraftArchive(archiveBeforeOverwrite);
+      setDraftMaxVersions(archiveMaxVersions);
+      setDraftMaxAgeDays(archiveMaxAgeDays);
+      setDraftMaxGb(archiveMaxGb);
+      setDraftThrottle(throttleMbPerSec);
+      setDraftWorkers(parallelWorkers);
+      setDraftPassphrase(encryptPassphrase);
       setDraftIgnore(customIgnorePatterns.join("\n"));
+      setDecryptFeedback(null);
     }
-  }, [open, customIgnorePatterns]);
+  }, [
+    open,
+    syncMode,
+    compareMethod,
+    useTrash,
+    verifyAfterCopy,
+    detectMoves,
+    archiveBeforeOverwrite,
+    archiveMaxVersions,
+    archiveMaxAgeDays,
+    archiveMaxGb,
+    throttleMbPerSec,
+    parallelWorkers,
+    encryptPassphrase,
+    customIgnorePatterns,
+  ]);
 
   if (!open) return null;
 
   const handleSaveAndClose = () => {
+    if (draftSyncMode !== syncMode) onSyncModeChange(draftSyncMode);
+    if (draftCompare !== compareMethod) onCompareMethodChange(draftCompare);
+    if (draftUseTrash !== useTrash) onUseTrashChange(draftUseTrash);
+    if (draftVerify !== verifyAfterCopy) onVerifyAfterCopyChange(draftVerify);
+    if (draftDetectMoves !== detectMoves) onDetectMovesChange(draftDetectMoves);
+    if (draftArchive !== archiveBeforeOverwrite) onArchiveBeforeOverwriteChange(draftArchive);
+    if (
+      draftMaxVersions !== archiveMaxVersions ||
+      draftMaxAgeDays !== archiveMaxAgeDays ||
+      draftMaxGb !== archiveMaxGb
+    ) {
+      onArchiveRetentionChange(draftMaxVersions, draftMaxAgeDays, draftMaxGb);
+    }
+    if (draftThrottle !== throttleMbPerSec) onThrottleChange(draftThrottle);
+    if (draftWorkers !== parallelWorkers) onParallelWorkersChange(draftWorkers);
+    if (draftPassphrase !== encryptPassphrase) onEncryptPassphraseChange(draftPassphrase);
+
     const parsed = draftIgnore
       .split("\n")
       .map((s) => s.trim())
@@ -130,8 +190,11 @@ export function SettingsModal({
   };
 
   const handleDecryptVaultFolder = async () => {
-    if (!encryptPassphrase.trim()) {
-      setDecryptFeedback("Enter your vault passphrase above before decrypting.");
+    if (!draftPassphrase.trim()) {
+      setDecryptFeedback({
+        type: "error",
+        text: "Enter your vault passphrase above before decrypting.",
+      });
       return;
     }
     const vaultDir = await pickFolder("Select Encrypted Vault Folder (.brosync.enc files)");
@@ -142,10 +205,16 @@ export function SettingsModal({
     setDecrypting(true);
     setDecryptFeedback(null);
     try {
-      const count = await decryptVaultPath(vaultDir, outDir, encryptPassphrase);
-      setDecryptFeedback(`Decrypted ${count} file(s) into ${outDir}`);
+      const count = await decryptVaultPath(vaultDir, outDir, draftPassphrase);
+      setDecryptFeedback({
+        type: "success",
+        text: `Decrypted ${count} file(s) into ${outDir}`,
+      });
     } catch (err) {
-      setDecryptFeedback(`Decryption failed: ${typeof err === "string" ? err : String(err)}`);
+      setDecryptFeedback({
+        type: "error",
+        text: `Decryption failed: ${typeof err === "string" ? err : String(err)}`,
+      });
     } finally {
       setDecrypting(false);
     }
@@ -179,13 +248,13 @@ export function SettingsModal({
             <div className="grid grid-cols-3 gap-2">
               {COMPARE_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
-                const active = compareMethod === opt.id;
+                const active = draftCompare === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     disabled={disabled}
-                    onClick={() => onCompareMethodChange(opt.id)}
+                    onClick={() => setDraftCompare(opt.id)}
                     className={`flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left transition-colors ${
                       active
                         ? "border-neutral-200 bg-neutral-100/10 text-white"
@@ -222,9 +291,9 @@ export function SettingsModal({
                   <button
                     type="button"
                     disabled={disabled}
-                    onClick={() => onSyncModeChange("safeCopy")}
+                    onClick={() => setDraftSyncMode("safeCopy")}
                     className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium transition-colors ${
-                      syncMode === "safeCopy"
+                      draftSyncMode === "safeCopy"
                         ? "bg-emerald-600 text-white shadow-sm"
                         : "text-neutral-400 hover:text-emerald-300"
                     }`}
@@ -235,9 +304,9 @@ export function SettingsModal({
                   <button
                     type="button"
                     disabled={disabled}
-                    onClick={() => onSyncModeChange("mirror")}
+                    onClick={() => setDraftSyncMode("mirror")}
                     className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium transition-colors ${
-                      syncMode === "mirror"
+                      draftSyncMode === "mirror"
                         ? "bg-rose-600 text-white shadow-sm"
                         : "text-neutral-400 hover:text-rose-300"
                     }`}
@@ -251,9 +320,9 @@ export function SettingsModal({
               <label className="flex cursor-pointer items-start gap-2.5 border-t border-neutral-800/80 pt-2.5">
                 <input
                   type="checkbox"
-                  checked={useTrash}
+                  checked={draftUseTrash}
                   disabled={disabled}
-                  onChange={(e) => onUseTrashChange(e.target.checked)}
+                  onChange={(e) => setDraftUseTrash(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
                 />
                 <div>
@@ -271,9 +340,9 @@ export function SettingsModal({
               <label className="flex cursor-pointer items-start gap-2.5 border-t border-neutral-800/80 pt-2.5">
                 <input
                   type="checkbox"
-                  checked={verifyAfterCopy}
+                  checked={draftVerify}
                   disabled={disabled}
-                  onChange={(e) => onVerifyAfterCopyChange(e.target.checked)}
+                  onChange={(e) => setDraftVerify(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
                 />
                 <div>
@@ -291,9 +360,9 @@ export function SettingsModal({
               <label className="flex cursor-pointer items-start gap-2.5 border-t border-neutral-800/80 pt-2.5">
                 <input
                   type="checkbox"
-                  checked={detectMoves}
+                  checked={draftDetectMoves}
                   disabled={disabled}
-                  onChange={(e) => onDetectMovesChange(e.target.checked)}
+                  onChange={(e) => setDraftDetectMoves(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
                 />
                 <div>
@@ -313,9 +382,9 @@ export function SettingsModal({
                 <label className="flex cursor-pointer items-start gap-2.5">
                   <input
                     type="checkbox"
-                    checked={archiveBeforeOverwrite}
+                    checked={draftArchive}
                     disabled={disabled}
-                    onChange={(e) => onArchiveBeforeOverwriteChange(e.target.checked)}
+                    onChange={(e) => setDraftArchive(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
                   />
                   <div>
@@ -331,7 +400,7 @@ export function SettingsModal({
                   </div>
                 </label>
 
-                {archiveBeforeOverwrite && (
+                {draftArchive && (
                   <div className="mt-2.5 grid grid-cols-3 gap-2 pl-6">
                     <label className="block">
                       <span className="text-[10px] text-neutral-400">Keep last versions</span>
@@ -339,14 +408,8 @@ export function SettingsModal({
                         type="number"
                         min={1}
                         max={100}
-                        value={archiveMaxVersions}
-                        onChange={(e) =>
-                          onArchiveRetentionChange(
-                            Math.max(1, Number(e.target.value) || 5),
-                            archiveMaxAgeDays,
-                            archiveMaxGb,
-                          )
-                        }
+                        value={draftMaxVersions}
+                        onChange={(e) => setDraftMaxVersions(Math.max(1, Number(e.target.value) || 5))}
                         className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
@@ -356,14 +419,8 @@ export function SettingsModal({
                         type="number"
                         min={1}
                         max={3650}
-                        value={archiveMaxAgeDays}
-                        onChange={(e) =>
-                          onArchiveRetentionChange(
-                            archiveMaxVersions,
-                            Math.max(1, Number(e.target.value) || 30),
-                            archiveMaxGb,
-                          )
-                        }
+                        value={draftMaxAgeDays}
+                        onChange={(e) => setDraftMaxAgeDays(Math.max(1, Number(e.target.value) || 30))}
                         className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
@@ -373,14 +430,8 @@ export function SettingsModal({
                         type="number"
                         min={1}
                         max={1000}
-                        value={archiveMaxGb}
-                        onChange={(e) =>
-                          onArchiveRetentionChange(
-                            archiveMaxVersions,
-                            archiveMaxAgeDays,
-                            Math.max(1, Number(e.target.value) || 10),
-                          )
-                        }
+                        value={draftMaxGb}
+                        onChange={(e) => setDraftMaxGb(Math.max(1, Number(e.target.value) || 10))}
                         className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
@@ -403,8 +454,8 @@ export function SettingsModal({
                 </span>
                 <select
                   disabled={disabled}
-                  value={throttleMbPerSec}
-                  onChange={(e) => onThrottleChange(Number(e.target.value) || 0)}
+                  value={draftThrottle}
+                  onChange={(e) => setDraftThrottle(Number(e.target.value) || 0)}
                   className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                 >
                   <option value={0}>Unlimited</option>
@@ -422,8 +473,8 @@ export function SettingsModal({
                 </span>
                 <select
                   disabled={disabled}
-                  value={parallelWorkers}
-                  onChange={(e) => onParallelWorkersChange(Number(e.target.value) || 0)}
+                  value={draftWorkers}
+                  onChange={(e) => setDraftWorkers(Number(e.target.value) || 0)}
                   className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                 >
                   <option value={0}>Auto (1 HDD / 3 SSD)</option>
@@ -452,14 +503,14 @@ export function SettingsModal({
                 <input
                   type="password"
                   disabled={disabled}
-                  value={encryptPassphrase}
-                  onChange={(e) => onEncryptPassphraseChange(e.target.value)}
+                  value={draftPassphrase}
+                  onChange={(e) => setDraftPassphrase(e.target.value)}
                   placeholder="Optional vault passphrase (session only)..."
                   className="flex-1 rounded-md border border-neutral-800 bg-[#0A0A0A] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-violet-400 focus:outline-none"
                 />
                 <button
                   type="button"
-                  disabled={disabled || decrypting || !encryptPassphrase.trim()}
+                  disabled={disabled || decrypting || !draftPassphrase.trim()}
                   onClick={() => void handleDecryptVaultFolder()}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-700 disabled:opacity-40"
                 >
@@ -468,7 +519,13 @@ export function SettingsModal({
                 </button>
               </div>
               {decryptFeedback && (
-                <div className="text-[11px] text-emerald-300">{decryptFeedback}</div>
+                <div
+                  className={`text-[11px] ${
+                    decryptFeedback.type === "error" ? "text-rose-300" : "text-emerald-300"
+                  }`}
+                >
+                  {decryptFeedback.text}
+                </div>
               )}
             </div>
           </div>

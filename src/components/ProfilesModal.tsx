@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  ArchiveRestore,
   Bell,
   Bookmark,
   CheckCircle2,
+  Clock,
+  Gauge,
   HardDrive,
   Play,
   Plus,
@@ -64,6 +67,12 @@ export function ProfilesModal({
   const [verifyCopy, setVerifyCopy] = useState(currentVerifyAfterCopy);
   const [scheduleHours, setScheduleHours] = useState<number>(0);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setVerifyCopy(currentVerifyAfterCopy);
+    }
+  }, [open, currentVerifyAfterCopy]);
 
   if (!open) return null;
 
@@ -270,6 +279,24 @@ export function ProfilesModal({
                               <span className="inline-flex items-center gap-0.5 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
                                 <Bell className="h-2.5 w-2.5 text-sky-400" />
                                 Auto-Prompt
+                              </span>
+                            )}
+                            {p.archiveBeforeOverwrite && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                                <ArchiveRestore className="h-2.5 w-2.5" />
+                                Archive
+                              </span>
+                            )}
+                            {p.maxBytesPerSec && p.maxBytesPerSec > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                <Gauge className="h-2.5 w-2.5" />
+                                {Math.round(p.maxBytesPerSec / (1024 * 1024))} MB/s
+                              </span>
+                            )}
+                            {p.autoSyncIntervalHours && p.autoSyncIntervalHours > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                                <Clock className="h-2.5 w-2.5 text-neutral-400" />
+                                Every {p.autoSyncIntervalHours}h
                               </span>
                             )}
                           </div>

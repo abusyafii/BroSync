@@ -123,9 +123,12 @@ pub fn export_history_entry_txt(entry: &SyncHistoryEntry) -> String {
     out.push_str(&format!("Verify Copy  : {}\n", entry.verify_after_copy));
     out.push_str("------------------------------------------------------------\n");
     out.push_str(&format!(
-        "Copied: {} | Updated: {} | Resumed: {} | Verified: {} | Deleted: {} | Skipped: {} | Failed: {}\n",
+        "Copied: {} | Updated: {} | Moved: {} | Archived: {} | Encrypted: {} | Resumed: {} | Verified: {} | Deleted: {} | Skipped: {} | Failed: {}\n",
         entry.report.copied_count,
         entry.report.updated_count,
+        entry.report.moved_count,
+        entry.report.archived_count,
+        entry.report.encrypted_count,
         entry.report.resumed_count,
         entry.report.verified_count,
         entry.report.deleted_count,

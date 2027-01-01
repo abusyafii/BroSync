@@ -36,6 +36,7 @@ export interface DiffEntry {
   dstMtime: number | null;
   defaultSelected: boolean;
   compatibilityIssue: string | null;
+  compatibilityBlocking: boolean;
   movedFrom: string | null;
 }
 
@@ -63,6 +64,7 @@ export interface ScanRequest {
   compareMethod: CompareMethod;
   ignorePatterns: string[];
   detectMoves: boolean;
+  encryptedMode: boolean;
 }
 
 export interface ScanProgressEvent {

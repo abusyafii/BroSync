@@ -37,6 +37,9 @@ export type FlatTreeRow =
     };
 
 export function isEntryActionable(entry: DiffEntry, mode: SyncMode): boolean {
+  if (entry.compatibilityBlocking) {
+    return false;
+  }
   if (entry.status === "new" || entry.status === "modified" || entry.status === "moved") {
     return true;
   }

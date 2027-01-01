@@ -44,14 +44,14 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
   const [loadingDupes, setLoadingDupes] = useState(false);
 
   const [indexingMount, setIndexingMount] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const refreshDrives = async () => {
     try {
       const list = await listCatalogDrives();
       setCatalogDrives(list);
     } catch (err) {
-      setNotice(typeof err === "string" ? err : String(err));
+      setNotice({ type: "error", text: typeof err === "string" ? err : String(err) });
     }
   };
 
@@ -74,7 +74,9 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
       setSearching(true);
       void searchCatalog(trimmed, driveFilter || null)
         .then(setHits)
-        .catch((err) => setNotice(typeof err === "string" ? err : String(err)))
+        .catch((err) =>
+          setNotice({ type: "error", text: typeof err === "string" ? err : String(err) }),
+        )
         .finally(() => setSearching(false));
     }, 120);
     return () => window.clearTimeout(timer);
@@ -85,7 +87,9 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
     setLoadingDupes(true);
     void findCrossDriveDuplicates(1024 * 1024)
       .then(setDuplicates)
-      .catch((err) => setNotice(typeof err === "string" ? err : String(err)))
+      .catch((err) =>
+        setNotice({ type: "error", text: typeof err === "string" ? err : String(err) }),
+      )
       .finally(() => setLoadingDupes(false));
   }, [open, tab]);
 
@@ -96,10 +100,13 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
     setNotice(null);
     try {
       const count = await indexDriveNow(mountPoint);
-      setNotice(`Indexed ${count.toLocaleString()} files from '${name}'.`);
+      setNotice({ type: "success", text: `Indexed ${count.toLocaleString()} files from '${name}'.` });
       await refreshDrives();
     } catch (err) {
-      setNotice(`Indexing failed: ${typeof err === "string" ? err : String(err)}`);
+      setNotice({
+        type: "error",
+        text: `Indexing failed: ${typeof err === "string" ? err : String(err)}`,
+      });
     } finally {
       setIndexingMount(null);
     }
@@ -165,8 +172,14 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
         </div>
 
         {notice && (
-          <div className="border-b border-neutral-800 bg-neutral-900 px-5 py-1.5 text-xs text-emerald-300">
-            {notice}
+          <div
+            className={`border-b border-neutral-800 px-5 py-1.5 text-xs ${
+              notice.type === "error"
+                ? "bg-rose-500/10 text-rose-300"
+                : "bg-neutral-900 text-emerald-300"
+            }`}
+          >
+            {notice.text}
           </div>
         )}
 

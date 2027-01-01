@@ -72,6 +72,9 @@ enum Commands {
         compare: CompareArg,
         #[arg(long)]
         no_moves: bool,
+        /// Treat destination as an encrypted BroSync vault (*.brosync.enc)
+        #[arg(long)]
+        encrypted: bool,
         #[arg(long = "ignore")]
         ignore: Vec<String>,
         #[arg(long, default_value_t = 40)]
@@ -158,8 +161,8 @@ fn cmd_drives() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     println!(
-        "{:<26} {:<8} {:<8} {:<12} {:<20} {}",
-        "NAME", "TYPE", "FS", "FREE", "UUID", "MOUNT POINT"
+        "{:<26} {:<8} {:<8} {:<12} {:<20} MOUNT POINT",
+        "NAME", "TYPE", "FS", "FREE", "UUID"
     );
     println!("{}", "-".repeat(102));
     for d in drives {
@@ -184,12 +187,14 @@ fn cmd_drives() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_diff(
     source: String,
     destination: String,
     mode: SyncMode,
     compare_method: CompareMethod,
     detect_moves: bool,
+    encrypted_mode: bool,
     ignore_patterns: Vec<String>,
     limit: usize,
 ) -> ExitCode {
@@ -205,6 +210,7 @@ fn cmd_diff(
             compare_method,
             ignore_patterns,
             detect_moves,
+            encrypted_mode,
         },
         &cancel,
         |evt| {
@@ -362,6 +368,10 @@ fn cmd_run(
         return ExitCode::FAILURE;
     }
 
+    let encrypted_mode = encrypt_passphrase
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty());
+
     let cancel = AtomicBool::new(false);
     let scan = match scan_and_diff(
         &ScanRequest {
@@ -371,6 +381,7 @@ fn cmd_run(
             compare_method,
             ignore_patterns,
             detect_moves,
+            encrypted_mode,
         },
         &cancel,
         |_| {},
@@ -474,6 +485,32 @@ fn cmd_run(
     if !report.cancelled && report.aborted_reason.is_none() {
         if let Some(pid) = profile_id.as_deref() {
             let _ = mark_profile_synced(&default_profiles_path(), pid, now_secs);
+        }
+        // Refresh offline SQLite drive catalog when destination is on an external drive
+        let drives = list_mounted_drives();
+        if let Some((drive, rel_subpath)) =
+            split_path_into_drive_and_relative(&destination, &drives)
+        {
+            if drive.uuid.is_some() {
+                if let Ok(ignore) = IgnoreMatcher::from_patterns(&[], true) {
+                    let idx_cancel = AtomicBool::new(false);
+                    if let Ok(scan_after) = brosync_core::scanner::scan_directory(
+                        Path::new(&destination),
+                        &ignore,
+                        ScanPhase::ScanningDestination,
+                        &idx_cancel,
+                        &mut |_| {},
+                    ) {
+                        let files: Vec<_> = scan_after.files.into_values().collect();
+                        let _ = index_drive_snapshot(
+                            &default_catalog_db_path(),
+                            &drive,
+                            &rel_subpath,
+                            &files,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -600,9 +637,19 @@ fn main() -> ExitCode {
             mode,
             compare,
             no_moves,
+            encrypted,
             ignore,
             limit,
-        } => cmd_diff(source, destination, mode.into(), compare.into(), !no_moves, ignore, limit),
+        } => cmd_diff(
+            source,
+            destination,
+            mode.into(),
+            compare.into(),
+            !no_moves,
+            encrypted,
+            ignore,
+            limit,
+        ),
         Commands::Run {
             profile,
             source,

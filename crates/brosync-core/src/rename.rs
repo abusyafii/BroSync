@@ -1,9 +1,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(unix)]
+fn metadata_dev_id(meta: &std::fs::Metadata) -> u64 {
+    meta.dev()
+}
+
+#[cfg(not(unix))]
+fn metadata_dev_id(_meta: &std::fs::Metadata) -> u64 {
+    0
+}
 
 use crate::differ::compute_blake3_file;
 use crate::drives::is_mtp_path;
@@ -67,7 +78,7 @@ where
 
     // Verify destination root device ID so we only pair moves on the same filesystem
     let dst_root_dev = match std::fs::metadata(dst_root) {
-        Ok(m) => m.dev(),
+        Ok(m) => metadata_dev_id(&m),
         Err(_) => return Ok(0),
     };
 
@@ -115,7 +126,7 @@ where
                 continue;
             };
             // Ensure orphan is on the exact same filesystem (st_dev) as destination root (prevents EXDEV)
-            if meta.dev() != dst_root_dev {
+            if metadata_dev_id(&meta) != dst_root_dev {
                 continue;
             }
             if let Ok(fp) = quick_fingerprint(&orphan_path, *size, cancel_flag) {
@@ -260,6 +271,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: true,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},

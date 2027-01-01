@@ -124,6 +124,8 @@ pub struct DiffEntry {
     pub default_selected: bool,
     pub compatibility_issue: Option<String>,
     #[serde(default)]
+    pub compatibility_blocking: bool,
+    #[serde(default)]
     pub moved_from: Option<String>,
 }
 
@@ -162,6 +164,8 @@ pub struct ScanRequest {
     pub ignore_patterns: Vec<String>,
     #[serde(default = "default_true")]
     pub detect_moves: bool,
+    #[serde(default)]
+    pub encrypted_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -129,12 +129,29 @@ pub fn index_drive_snapshot(
     )
     .map_err(|e| CoreError::Database(e.to_string()))?;
 
-    // Replace previous entries for this (drive_uuid, root_subpath)
-    tx.execute(
-        "DELETE FROM catalog_entries WHERE drive_uuid = ?1 AND root_subpath = ?2",
-        params![uuid, normalized_root],
-    )
-    .map_err(|e| CoreError::Database(e.to_string()))?;
+    // Replace previous entries without creating overlapping root/subpath duplicates
+    if normalized_root.is_empty() {
+        tx.execute(
+            "DELETE FROM catalog_entries WHERE drive_uuid = ?1",
+            params![uuid],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+    } else {
+        let prefix_like = format!("{normalized_root}/%");
+        tx.execute(
+            "
+            DELETE FROM catalog_entries
+            WHERE drive_uuid = ?1
+              AND (
+                root_subpath = ?2
+                OR root_subpath LIKE ?3
+                OR (root_subpath = '' AND (relative_path = ?2 OR relative_path LIKE ?3))
+              )
+            ",
+            params![uuid, normalized_root, prefix_like],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+    }
 
     {
         let mut stmt = tx
@@ -513,5 +530,61 @@ mod tests {
         assert!(remove_catalog_drive(&db, "UUID-WD-1").unwrap());
         let after = search_catalog(&db, "invoice_2026", None, &[], 50).unwrap();
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn root_index_replaces_prior_subpath_without_duplicates() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("brosync.db");
+        let d1 = mock_drive("UUID-WD-99", "WD_4TB");
+
+        // First: backup auto-indexes subpath "Photos"
+        index_drive_snapshot(
+            &db,
+            &d1,
+            "Photos",
+            &[ScannedFile {
+                relative_path: "beach.jpg".to_string(),
+                file_name: "beach.jpg".to_string(),
+                size: 2048,
+                mtime: 1_760_000_000,
+            }],
+        )
+        .unwrap();
+
+        // Later: user indexes the full root mount of the same drive
+        index_drive_snapshot(
+            &db,
+            &d1,
+            "",
+            &[ScannedFile {
+                relative_path: "Photos/beach.jpg".to_string(),
+                file_name: "beach.jpg".to_string(),
+                size: 2048,
+                mtime: 1_760_000_000,
+            }],
+        )
+        .unwrap();
+
+        let hits = search_catalog(&db, "beach.jpg", None, &[], 20).unwrap();
+        assert_eq!(hits.len(), 1);
+        let drives = list_catalog_drives(&db, &[]).unwrap();
+        assert_eq!(drives[0].file_count, 1);
+
+        // And re-indexing subpath "Photos" replaces the root-indexed entry under Photos/ cleanly
+        index_drive_snapshot(
+            &db,
+            &d1,
+            "Photos",
+            &[ScannedFile {
+                relative_path: "beach.jpg".to_string(),
+                file_name: "beach.jpg".to_string(),
+                size: 2048,
+                mtime: 1_760_000_000,
+            }],
+        )
+        .unwrap();
+        let hits2 = search_catalog(&db, "beach.jpg", None, &[], 20).unwrap();
+        assert_eq!(hits2.len(), 1);
     }
 }

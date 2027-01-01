@@ -104,6 +104,15 @@ pub fn strip_encrypted_ext(path: &str) -> Option<&str> {
     path.strip_suffix(ENCRYPTED_EXT)
 }
 
+/// Read only the 56-byte authenticated metadata header (`orig_size`, `orig_mtime`) from a `.brosync.enc` file
+/// without deriving keys or decrypting payload bytes (used for fast incremental diffing).
+pub fn read_vault_header(path: &Path) -> Result<VaultHeader, CoreError> {
+    let mut reader = File::open(path)?;
+    let mut hdr_buf = [0u8; HEADER_LEN];
+    reader.read_exact(&mut hdr_buf)?;
+    decode_header(&hdr_buf)
+}
+
 /// Stream-encrypt `src_path` into `dst_enc_path` using atomic `.tmp` + ChaCha20-Poly1305 + Argon2id.
 pub fn encrypt_file_atomic<F>(
     src_path: &Path,

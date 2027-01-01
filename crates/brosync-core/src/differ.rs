@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::crypto::{read_vault_header, strip_encrypted_ext};
 use crate::drives::{get_disk_space, is_mtp_path};
 use crate::ignore::IgnoreMatcher;
 use crate::models::{
@@ -178,50 +179,100 @@ where
     let mut hashed_count: usize = 0;
     let mut last_hash_emit = Instant::now();
 
+    // When scanning an encrypted vault destination, index `<plain_rel> -> <enc_rel>` so
+    // incremental encrypted backups skip unchanged files and Mirror mode never deletes them.
+    let mut encrypted_dst_map: HashMap<String, String> = HashMap::new();
+    let mut matched_enc_dst: HashSet<String> = HashSet::new();
+    if request.encrypted_mode {
+        for dst_rel in dst_scan.files.keys() {
+            if let Some(plain) = strip_encrypted_ext(dst_rel) {
+                encrypted_dst_map.insert(plain.to_string(), dst_rel.clone());
+            }
+        }
+    }
+
     for (rel_path, src_file) in &src_scan.files {
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(CoreError::Cancelled);
         }
 
-        let (status, dst_size, dst_mtime) = match dst_scan.files.get(rel_path) {
-            None => (DiffStatus::New, None, None),
-            Some(dst_file) => {
-                let st = if src_file.size != dst_file.size {
-                    DiffStatus::Modified
-                } else {
-                    match request.compare_method {
-                        CompareMethod::SizeOnly => DiffStatus::Identical,
-                        CompareMethod::FastMetadata => {
-                            if (src_file.mtime - dst_file.mtime).abs() > MTIME_TOLERANCE_SECS {
+        let (status, dst_size, dst_mtime) = if request.encrypted_mode {
+            match encrypted_dst_map.get(rel_path) {
+                None => (DiffStatus::New, None, None),
+                Some(enc_rel) => {
+                    matched_enc_dst.insert(enc_rel.clone());
+                    let enc_path = dst_root.join(enc_rel);
+                    match read_vault_header(&enc_path) {
+                        Ok(hdr) => {
+                            let st = if src_file.size != hdr.orig_size {
                                 DiffStatus::Modified
                             } else {
-                                DiffStatus::Identical
-                            }
+                                match request.compare_method {
+                                    CompareMethod::SizeOnly => DiffStatus::Identical,
+                                    CompareMethod::FastMetadata | CompareMethod::ContentHash => {
+                                        if (src_file.mtime - hdr.orig_mtime).abs()
+                                            > MTIME_TOLERANCE_SECS
+                                        {
+                                            DiffStatus::Modified
+                                        } else {
+                                            DiffStatus::Identical
+                                        }
+                                    }
+                                }
+                            };
+                            (st, Some(hdr.orig_size), Some(hdr.orig_mtime))
                         }
-                        CompareMethod::ContentHash => {
-                            // Lazy two-phase BLAKE3: only hash when both files exist AND sizes match
-                            hashed_count += 1;
-                            if hashed_count % 25 == 0 || last_hash_emit.elapsed().as_millis() >= 60 {
-                                on_progress(ScanProgressEvent {
-                                    phase: ScanPhase::Hashing,
-                                    files_scanned: hashed_count,
-                                    current_path: rel_path.clone(),
-                                });
-                                last_hash_emit = Instant::now();
-                            }
-                            let src_hash =
-                                compute_blake3_file(&src_root.join(rel_path), cancel_flag)?;
-                            let dst_hash =
-                                compute_blake3_file(&dst_root.join(rel_path), cancel_flag)?;
-                            if src_hash == dst_hash {
-                                DiffStatus::Identical
-                            } else {
-                                DiffStatus::Modified
-                            }
+                        Err(_) => {
+                            let raw_sz = dst_scan.files.get(enc_rel).map(|f| f.size);
+                            let raw_mt = dst_scan.files.get(enc_rel).map(|f| f.mtime);
+                            (DiffStatus::Modified, raw_sz, raw_mt)
                         }
                     }
-                };
-                (st, Some(dst_file.size), Some(dst_file.mtime))
+                }
+            }
+        } else {
+            match dst_scan.files.get(rel_path) {
+                None => (DiffStatus::New, None, None),
+                Some(dst_file) => {
+                    let st = if src_file.size != dst_file.size {
+                        DiffStatus::Modified
+                    } else {
+                        match request.compare_method {
+                            CompareMethod::SizeOnly => DiffStatus::Identical,
+                            CompareMethod::FastMetadata => {
+                                if (src_file.mtime - dst_file.mtime).abs() > MTIME_TOLERANCE_SECS {
+                                    DiffStatus::Modified
+                                } else {
+                                    DiffStatus::Identical
+                                }
+                            }
+                            CompareMethod::ContentHash => {
+                                // Lazy two-phase BLAKE3: only hash when both files exist AND sizes match
+                                hashed_count += 1;
+                                if hashed_count % 25 == 0
+                                    || last_hash_emit.elapsed().as_millis() >= 60
+                                {
+                                    on_progress(ScanProgressEvent {
+                                        phase: ScanPhase::Hashing,
+                                        files_scanned: hashed_count,
+                                        current_path: rel_path.clone(),
+                                    });
+                                    last_hash_emit = Instant::now();
+                                }
+                                let src_hash =
+                                    compute_blake3_file(&src_root.join(rel_path), cancel_flag)?;
+                                let dst_hash =
+                                    compute_blake3_file(&dst_root.join(rel_path), cancel_flag)?;
+                                if src_hash == dst_hash {
+                                    DiffStatus::Identical
+                                } else {
+                                    DiffStatus::Modified
+                                }
+                            }
+                        }
+                    };
+                    (st, Some(dst_file.size), Some(dst_file.mtime))
+                }
             }
         };
 
@@ -270,12 +321,17 @@ where
             dst_mtime,
             default_selected,
             compatibility_issue,
+            compatibility_blocking: blocking_compat,
             moved_from: None,
         });
     }
 
     for (rel_path, dst_file) in &dst_scan.files {
-        if src_scan.files.contains_key(rel_path) {
+        if request.encrypted_mode {
+            if matched_enc_dst.contains(rel_path) {
+                continue;
+            }
+        } else if src_scan.files.contains_key(rel_path) {
             continue;
         }
         entries.push(DiffEntry {
@@ -288,12 +344,13 @@ where
             dst_mtime: Some(dst_file.mtime),
             default_selected: request.mode == SyncMode::Mirror,
             compatibility_issue: None,
+            compatibility_blocking: false,
             moved_from: None,
         });
     }
 
     // Phase 3: Smart Move & Rename detection (pairs New + DestinationOnly with matching fingerprint)
-    if request.detect_moves {
+    if request.detect_moves && !request.encrypted_mode {
         let _ = detect_moves_and_renames(
             src_root,
             dst_root,
@@ -416,6 +473,7 @@ mod tests {
             compare_method: CompareMethod::FastMetadata,
             ignore_patterns: vec![],
             detect_moves: false,
+            encrypted_mode: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -452,6 +510,7 @@ mod tests {
             compare_method: CompareMethod::SizeOnly,
             ignore_patterns: vec![],
             detect_moves: false,
+            encrypted_mode: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -481,6 +540,7 @@ mod tests {
             compare_method: CompareMethod::ContentHash,
             ignore_patterns: vec![],
             detect_moves: false,
+            encrypted_mode: false,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -505,5 +565,51 @@ mod tests {
         assert!(has_illegal_windows_chars("dir/file:1.txt").is_some());
         assert!(has_illegal_windows_chars("dir/trailing. ").is_some());
         assert!(has_illegal_windows_chars("dir/normal_file-2026.jpg").is_none());
+    }
+
+    #[test]
+    fn encrypted_mode_matches_vault_headers_and_preserves_in_mirror() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        let src_file = src.path().join("secret.txt");
+        fs::write(&src_file, b"top-secret-payload").unwrap();
+        let enc_dst = crate::crypto::encrypted_dest_path(&dst.path().join("secret.txt"));
+
+        let cancel = AtomicBool::new(false);
+        crate::crypto::encrypt_file_atomic(&src_file, &enc_dst, "pass123", &cancel, &mut |_| {})
+            .unwrap();
+
+        // Also place a truly orphaned encrypted file in dst
+        fs::write(dst.path().join("old_orphan.txt.brosync.enc"), b"orphan").unwrap();
+
+        let res = scan_and_diff(
+            &ScanRequest {
+                source: src.path().to_string_lossy().into_owned(),
+                destination: dst.path().to_string_lossy().into_owned(),
+                mode: SyncMode::Mirror,
+                compare_method: CompareMethod::FastMetadata,
+                ignore_patterns: vec![],
+                detect_moves: true,
+                encrypted_mode: true,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        // secret.txt matches secret.txt.brosync.enc via BSENC1 header -> Identical (NOT New, NOT deleted!)
+        assert_eq!(res.summary.identical_count, 1);
+        assert_eq!(res.summary.new_count, 0);
+        assert_eq!(res.summary.modified_count, 0);
+        assert_eq!(res.summary.dest_only_count, 1);
+        assert_eq!(
+            res.entries
+                .iter()
+                .find(|e| e.status == DiffStatus::DestinationOnly)
+                .unwrap()
+                .relative_path,
+            "old_orphan.txt.brosync.enc"
+        );
     }
 }

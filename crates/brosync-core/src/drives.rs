@@ -1,8 +1,12 @@
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::ffi::CString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use crate::models::{CoreError, DeviceKind, DiskSpace, DriveInfo};
 
@@ -115,6 +119,7 @@ pub fn resolve_mount_for_path(path: &Path) -> Option<MountEntry> {
         .max_by_key(|m| m.mount_point.len())
 }
 
+#[cfg(unix)]
 pub fn get_disk_space(path: &Path) -> Result<DiskSpace, CoreError> {
     if !path.exists() {
         return Err(CoreError::PathNotFound(path.display().to_string()));
@@ -145,18 +150,33 @@ pub fn get_disk_space(path: &Path) -> Result<DiskSpace, CoreError> {
         return Err(CoreError::Io(std::io::Error::last_os_error()));
     }
 
+    #[allow(clippy::unnecessary_cast)]
     let frag_size = if stat.f_frsize > 0 {
         stat.f_frsize as u64
     } else {
         stat.f_bsize as u64
     };
+    #[allow(clippy::unnecessary_cast)]
     let total_bytes = (stat.f_blocks as u64).saturating_mul(frag_size);
+    #[allow(clippy::unnecessary_cast)]
     let free_bytes = (stat.f_bavail as u64).saturating_mul(frag_size);
 
     Ok(DiskSpace {
         total_bytes,
         free_bytes,
         fs_type,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn get_disk_space(path: &Path) -> Result<DiskSpace, CoreError> {
+    if !path.exists() {
+        return Err(CoreError::PathNotFound(path.display().to_string()));
+    }
+    Ok(DiskSpace {
+        total_bytes: 0,
+        free_bytes: 0,
+        fs_type: "unknown".to_string(),
     })
 }
 
@@ -261,6 +281,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(target_os = "linux")]
 fn discover_android_mtp_devices() -> Vec<DriveInfo> {
     let mut devices = Vec::new();
     let uid = unsafe { libc::geteuid() };
@@ -326,6 +347,11 @@ fn discover_android_mtp_devices() -> Vec<DriveInfo> {
     }
 
     devices
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discover_android_mtp_devices() -> Vec<DriveInfo> {
+    Vec::new()
 }
 
 pub fn list_mounted_drives() -> Vec<DriveInfo> {

@@ -29,7 +29,10 @@ export function HistoryModal({
   onClose,
 }: HistoryModalProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   if (!open) return null;
 
@@ -37,9 +40,12 @@ export function HistoryModal({
     setExportStatus(null);
     try {
       await onExport(entry, format);
-      setExportStatus(`Exported ${format.toUpperCase()} report successfully.`);
+      setExportStatus({
+        type: "success",
+        text: `Exported ${format.toUpperCase()} report successfully.`,
+      });
     } catch (err) {
-      setExportStatus(typeof err === "string" ? err : String(err));
+      setExportStatus({ type: "error", text: typeof err === "string" ? err : String(err) });
     }
   };
 
@@ -77,8 +83,14 @@ export function HistoryModal({
         </div>
 
         {exportStatus && (
-          <div className="border-b border-neutral-800 bg-[#101010] px-5 py-1.5 text-xs text-emerald-300">
-            {exportStatus}
+          <div
+            className={`border-b border-neutral-800 px-5 py-1.5 text-xs ${
+              exportStatus.type === "error"
+                ? "bg-rose-500/10 text-rose-300"
+                : "bg-[#101010] text-emerald-300"
+            }`}
+          >
+            {exportStatus.text}
           </div>
         )}
 
@@ -151,6 +163,15 @@ export function HistoryModal({
                       <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-neutral-300">
                         <span className="text-emerald-400">+{r.copiedCount} copied</span>
                         <span className="text-amber-400">~{r.updatedCount} updated</span>
+                        {r.movedCount > 0 && (
+                          <span className="text-cyan-400">→{r.movedCount} moved</span>
+                        )}
+                        {r.archivedCount > 0 && (
+                          <span className="text-cyan-300">{r.archivedCount} archived</span>
+                        )}
+                        {r.encryptedCount > 0 && (
+                          <span className="text-violet-400">{r.encryptedCount} encrypted</span>
+                        )}
                         {r.deletedCount > 0 && (
                           <span className="text-rose-400">-{r.deletedCount} deleted</span>
                         )}
@@ -211,11 +232,15 @@ export function HistoryModal({
                                 ? "text-rose-400"
                                 : log.outcome === "resumed"
                                   ? "text-sky-400"
-                                  : log.outcome === "deleted"
-                                    ? "text-rose-300"
-                                    : log.outcome === "updated"
-                                      ? "text-amber-300"
-                                      : "text-emerald-400"
+                                  : log.outcome === "moved"
+                                    ? "text-cyan-400"
+                                    : log.outcome === "deleted"
+                                      ? "text-rose-300"
+                                      : log.outcome === "updated"
+                                        ? "text-amber-300"
+                                        : log.outcome === "skipped"
+                                          ? "text-neutral-400"
+                                          : "text-emerald-400"
                             }`}
                           >
                             {log.outcome}

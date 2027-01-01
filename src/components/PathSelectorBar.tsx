@@ -133,8 +133,10 @@ export function PathSelectorBar({
                   )
                 : 0;
             const isMtp = drive.kind === "androidMtp";
-            const isSourceSelected = sourcePath.startsWith(drive.mountPoint);
-            const isDestSelected = destPath.startsWith(drive.mountPoint);
+            const isSourceSelected =
+              sourcePath === drive.mountPoint || sourcePath.startsWith(`${drive.mountPoint}/`);
+            const isDestSelected =
+              destPath === drive.mountPoint || destPath.startsWith(`${drive.mountPoint}/`);
 
             return (
               <div

@@ -151,6 +151,14 @@ pub fn restore_archived_version(
     if !target_root.is_dir() {
         return Err(CoreError::NotADirectory(target_root.display().to_string()));
     }
+    if Path::new(relative_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+    {
+        return Err(CoreError::Other(
+            "Invalid relative path for archive restore".to_string(),
+        ));
+    }
 
     let final_target = target_root.join(relative_path);
     if let Some(parent) = final_target.parent() {
@@ -183,7 +191,7 @@ fn prune_empty_archive_dirs(root: &Path) {
         .map(|e| e.into_path())
         .collect();
     // Deepest first
-    dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+    dirs.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
     for d in dirs {
         let _ = fs::remove_dir(&d);
     }
@@ -219,11 +227,12 @@ pub fn prune_archive(
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(v.mtime);
 
-            if snap_mtime < cutoff && v.mtime < cutoff {
-                if fs::remove_file(&v.archive_file_path).is_ok() {
-                    removed_count += 1;
-                    return false;
-                }
+            if snap_mtime < cutoff
+                && v.mtime < cutoff
+                && fs::remove_file(&v.archive_file_path).is_ok()
+            {
+                removed_count += 1;
+                return false;
             }
             true
         });
@@ -235,11 +244,9 @@ pub fn prune_archive(
         versions.retain(|v| {
             let c = counts.entry(v.relative_path.clone()).or_insert(0);
             *c += 1;
-            if *c > max_per_file {
-                if fs::remove_file(&v.archive_file_path).is_ok() {
-                    removed_count += 1;
-                    return false;
-                }
+            if *c > max_per_file && fs::remove_file(&v.archive_file_path).is_ok() {
+                removed_count += 1;
+                return false;
             }
             true
         });

@@ -202,6 +202,7 @@ export default function App() {
     void getDefaultIgnorePatterns().then(setDefaultIgnorePatterns);
     void getLogsPath().then(setLogsPath);
 
+    let cancelled = false;
     let unlistenDrives: (() => void) | undefined;
     let unlistenHotplug: (() => void) | undefined;
 
@@ -209,17 +210,20 @@ export default function App() {
       setDrives(nextDrives);
       void refreshProfiles();
     }).then((fn) => {
-      unlistenDrives = fn;
+      if (cancelled) fn();
+      else unlistenDrives = fn;
     });
 
     void onProfileDriveConnected((notice) => {
       setHotplugNotice(notice);
       void refreshProfiles();
     }).then((fn) => {
-      unlistenHotplug = fn;
+      if (cancelled) fn();
+      else unlistenHotplug = fn;
     });
 
     return () => {
+      cancelled = true;
       unlistenDrives?.();
       unlistenHotplug?.();
     };
@@ -273,6 +277,7 @@ export default function App() {
       compare: CompareMethod;
       ignore: string[];
       moves: boolean;
+      encrypted: boolean;
     }) => {
       if (!params.source.trim() || !params.destination.trim()) return;
       if (!isTauriRuntime()) {
@@ -295,6 +300,7 @@ export default function App() {
             compareMethod: params.compare,
             ignorePatterns: params.ignore,
             detectMoves: params.moves,
+            encryptedMode: params.encrypted,
           },
           (evt) => setScanProgress(evt),
         );
@@ -340,6 +346,7 @@ export default function App() {
       compare: compareMethod,
       ignore: customIgnorePatterns,
       moves: detectMoves,
+      encrypted: encryptPassphrase.trim().length > 0,
     });
   }, [
     runScanWithParams,
@@ -349,6 +356,7 @@ export default function App() {
     compareMethod,
     customIgnorePatterns,
     detectMoves,
+    encryptPassphrase,
   ]);
 
   const handleLoadProfile = (resolved: ResolvedProfile, autoScan: boolean) => {
@@ -363,9 +371,7 @@ export default function App() {
     setVerifyAfterCopy(p.verifyAfterCopy);
     setArchiveBeforeOverwrite(p.archiveBeforeOverwrite);
     setDetectMoves(p.detectMoves);
-    if (p.maxBytesPerSec) {
-      setThrottleMbPerSec(Math.round(p.maxBytesPerSec / (1024 * 1024)));
-    }
+    setThrottleMbPerSec(p.maxBytesPerSec ? Math.round(p.maxBytesPerSec / (1024 * 1024)) : 0);
     setScanResult(null);
     setProfilesOpen(false);
     setHotplugNotice(null);
@@ -378,6 +384,7 @@ export default function App() {
         compare: p.compareMethod,
         ignore: p.ignorePatterns,
         moves: p.detectMoves,
+        encrypted: encryptPassphrase.trim().length > 0,
       });
     }
   };
@@ -499,8 +506,12 @@ export default function App() {
         const dstSz = entry.dstSize ?? 0;
         copyCount += 1;
         transferBytes += srcSz;
-        netDelta += srcSz - dstSz;
-        if (srcSz > maxOverwriteSize) maxOverwriteSize = srcSz;
+        if (archiveBeforeOverwrite) {
+          netDelta += srcSz;
+        } else {
+          netDelta += srcSz - dstSz;
+          if (srcSz > maxOverwriteSize) maxOverwriteSize = srcSz;
+        }
         actions.push({
           relativePath: entry.relativePath,
           action: "overwriteModified",
@@ -641,7 +652,7 @@ export default function App() {
     if (!scanResult) return;
     const next = new Set<string>();
     for (const e of scanResult.entries) {
-      if (isEntryActionable(e, syncMode) && !e.compatibilityIssue) {
+      if (isEntryActionable(e, syncMode)) {
         next.add(e.relativePath);
       }
     }
@@ -1190,6 +1201,7 @@ export default function App() {
         deleteBytes={selectionStats.deleteBytes}
         copyCount={selectionStats.copyCount}
         useTrash={useTrash}
+        archiveBeforeOverwrite={archiveBeforeOverwrite}
         onUseTrashChange={setUseTrash}
         onConfirm={() => void runSyncWithActions(selectionStats.actions)}
         onCancel={() => setMirrorModalOpen(false)}

@@ -10,14 +10,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use filetime::{set_file_mtime, FileTime};
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{encrypt_file_atomic, encrypted_dest_path};
+use crate::crypto::{encrypt_file_atomic, encrypted_dest_path, ENCRYPTED_EXT};
 use crate::differ::{compute_blake3_file, validate_source_dest_paths};
 use crate::drives::{
     get_disk_space, is_mtp_path, list_mounted_drives, split_path_into_drive_and_relative,
 };
 use crate::models::{
-    ActionLogItem, ActionLogOutcome, ArchiveRetentionPolicy, CoreError, FailedItem, SyncActionItem,
-    SyncActionKind, SyncMode, SyncProgressEvent, SyncReport, SyncRequest, SyncStage,
+    ActionLogItem, ActionLogOutcome, CoreError, FailedItem, SyncActionItem, SyncActionKind,
+    SyncMode, SyncProgressEvent, SyncReport, SyncRequest, SyncStage,
 };
 use crate::versioning::{archive_existing_file, current_snapshot_id, prune_archive};
 
@@ -46,6 +46,7 @@ struct CopyOutcome {
 
 enum CopyCallbackEvent {
     Chunk(u64),
+    ResumedOffset(u64),
     Verifying,
 }
 
@@ -69,34 +70,40 @@ impl RateLimiter {
     }
 
     fn acquire(&self, bytes: u64, cancel_flag: &AtomicBool) {
-        if bytes == 0 {
-            return;
-        }
-        let needed = bytes as f64;
-        loop {
+        let mut remaining = bytes;
+        while remaining > 0 {
             if cancel_flag.load(Ordering::Relaxed) {
                 return;
             }
-            let sleep_for = {
-                let mut guard = self.state.lock().unwrap();
-                let now = Instant::now();
-                let elapsed = now.duration_since(guard.1).as_secs_f64();
-                guard.0 = (guard.0 + elapsed * self.rate_bytes_per_sec).min(self.burst_bytes);
-                guard.1 = now;
-
-                if guard.0 >= needed {
-                    guard.0 -= needed;
-                    None
-                } else {
-                    let deficit = needed - guard.0;
-                    let wait_secs = (deficit / self.rate_bytes_per_sec).min(0.15);
-                    Some(Duration::from_secs_f64(wait_secs.max(0.002)))
+            // Never request more than burst_bytes at once so acquire() can never deadlock.
+            let step_u64 = remaining.min(self.burst_bytes as u64).max(1);
+            let needed = step_u64 as f64;
+            loop {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
                 }
-            };
-            match sleep_for {
-                None => return,
-                Some(dur) => std::thread::sleep(dur),
+                let sleep_for = {
+                    let mut guard = self.state.lock().unwrap();
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(guard.1).as_secs_f64();
+                    guard.0 = (guard.0 + elapsed * self.rate_bytes_per_sec).min(self.burst_bytes);
+                    guard.1 = now;
+
+                    if guard.0 >= needed {
+                        guard.0 -= needed;
+                        None
+                    } else {
+                        let deficit = needed - guard.0;
+                        let wait_secs = (deficit / self.rate_bytes_per_sec).min(0.15);
+                        Some(Duration::from_secs_f64(wait_secs.max(0.002)))
+                    }
+                };
+                match sleep_for {
+                    None => break,
+                    Some(dur) => std::thread::sleep(dur),
+                }
             }
+            remaining = remaining.saturating_sub(step_u64);
         }
     }
 }
@@ -285,6 +292,7 @@ fn compute_required_free_bytes(
     dst_root: &Path,
     copy_actions: &[&SyncActionItem],
     perm_delete_actions: &[&SyncActionItem],
+    archive_before_overwrite: bool,
 ) -> (u64, u64) {
     let mut total_transfer: u64 = 0;
     let mut net_delta: i128 = 0;
@@ -307,12 +315,17 @@ fn compute_required_free_bytes(
                 net_delta += src_sz as i128;
             }
             SyncActionKind::OverwriteModified => {
-                let dst_sz = fs::metadata(dst_root.join(&item.relative_path))
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                net_delta += (src_sz as i128) - (dst_sz as i128);
-                if src_sz > max_overwrite_size {
-                    max_overwrite_size = src_sz;
+                if archive_before_overwrite {
+                    // Archived old file remains on the same drive inside _BroSync_Archive
+                    net_delta += src_sz as i128;
+                } else {
+                    let dst_sz = fs::metadata(dst_root.join(&item.relative_path))
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    net_delta += (src_sz as i128) - (dst_sz as i128);
+                    if src_sz > max_overwrite_size {
+                        max_overwrite_size = src_sz;
+                    }
                 }
             }
             SyncActionKind::DeleteDestOnly | SyncActionKind::MoveRenamed => {}
@@ -455,6 +468,7 @@ where
     let mut reader = File::open(src_path)?;
     let mut writer = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&part_path)?;
@@ -463,7 +477,7 @@ where
         writer.set_len(sidecar.bytes_written)?;
         writer.seek(SeekFrom::Start(sidecar.bytes_written))?;
         reader.seek(SeekFrom::Start(sidecar.bytes_written))?;
-        on_event(CopyCallbackEvent::Chunk(sidecar.bytes_written));
+        on_event(CopyCallbackEvent::ResumedOffset(sidecar.bytes_written));
     } else {
         writer.set_len(0)?;
         writer.seek(SeekFrom::Start(0))?;
@@ -612,8 +626,13 @@ where
         }
     }
 
-    let (total_transfer_bytes, required_free_bytes) =
-        compute_required_free_bytes(src_root, dst_root, &copies, &perm_deletes);
+    let (total_transfer_bytes, required_free_bytes) = compute_required_free_bytes(
+        src_root,
+        dst_root,
+        &copies,
+        &perm_deletes,
+        archive_snapshot_id.is_some(),
+    );
 
     if let Ok(space) = get_disk_space(dst_root) {
         if space.total_bytes > 0 && required_free_bytes > space.free_bytes {
@@ -628,6 +647,7 @@ where
     let mut report = SyncReport::default();
     let mut completed_files: usize = 0;
     let mut bytes_transferred: u64 = 0;
+    let mut session_bytes_transferred: u64 = 0;
     let mut consecutive_io_errors: usize = 0;
     let mut last_emit = Instant::now();
 
@@ -636,11 +656,12 @@ where
                          current_file: &str,
                          completed: usize,
                          bytes: u64,
+                         session_bytes: u64,
                          force: bool,
                          last_emit: &mut Instant| {
         if force || last_emit.elapsed().as_millis() >= 60 {
             let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
-            let speed = (bytes as f64 / elapsed_secs) as u64;
+            let speed = (session_bytes as f64 / elapsed_secs) as u64;
             on_progress(SyncProgressEvent {
                 stage,
                 current_file: current_file.to_string(),
@@ -657,6 +678,7 @@ where
     let run_delete_batch = |batch: &[&SyncActionItem],
                             use_trash: bool,
                             current_bytes_transferred: u64,
+                            current_session_bytes: u64,
                             report: &mut SyncReport,
                             completed_files: &mut usize,
                             consecutive_io_errors: &mut usize,
@@ -705,6 +727,7 @@ where
                 &item.relative_path,
                 *completed_files,
                 current_bytes_transferred,
+                current_session_bytes,
                 false,
                 last_emit,
             );
@@ -805,6 +828,7 @@ where
             &format!("{old_rel} -> {}", item.relative_path),
             completed_files,
             bytes_transferred,
+            session_bytes_transferred,
             false,
             &mut last_emit,
         );
@@ -862,6 +886,7 @@ where
             &perm_deletes,
             false,
             bytes_transferred,
+            session_bytes_transferred,
             &mut report,
             &mut completed_files,
             &mut consecutive_io_errors,
@@ -892,6 +917,7 @@ where
         let next_idx = AtomicUsize::new(0);
         let shared_completed = AtomicUsize::new(completed_files);
         let shared_bytes = AtomicU64::new(bytes_transferred);
+        let shared_session_bytes = AtomicU64::new(session_bytes_transferred);
         let shared_consecutive_errors = AtomicUsize::new(consecutive_io_errors);
         let shared_aborted = AtomicBool::new(false);
         let report_mutex = Mutex::new(report);
@@ -925,12 +951,21 @@ where
                     let dst_path = dst_root.join(&item.relative_path);
 
                     let Ok(src_meta) = fs::metadata(&src_path) else {
+                        let err =
+                            "Source file disappeared after scan (skipped safely)".to_string();
                         if let Ok(mut rep) = report_mutex.lock() {
                             rep.skipped_count += 1;
                             rep.failed_items.push(FailedItem {
                                 action: (*item).clone(),
-                                error: "Source file disappeared after scan (skipped safely)"
-                                    .to_string(),
+                                error: err.clone(),
+                            });
+                            rep.action_logs.push(ActionLogItem {
+                                relative_path: item.relative_path.clone(),
+                                action: item.action,
+                                outcome: ActionLogOutcome::Skipped,
+                                bytes: 0,
+                                verified: false,
+                                error: Some(err),
                             });
                         }
                         shared_completed.fetch_add(1, Ordering::Relaxed);
@@ -944,12 +979,95 @@ where
                         continue;
                     }
 
-                    if item.action == SyncActionKind::OverwriteModified && dst_path.is_file() {
-                        if let Some(snap_id) = &archive_snapshot_id {
-                            if archive_existing_file(dst_root, &item.relative_path, snap_id).is_ok()
-                            {
+                    // Stale-diff protection (matches sequential path)
+                    if let Some(exp_size) = item.expected_src_size {
+                        if src_meta.len() != exp_size {
+                            let err =
+                                "Source file changed since last scan; please re-scan".to_string();
+                            if let Ok(mut rep) = report_mutex.lock() {
+                                rep.skipped_count += 1;
+                                rep.failed_items.push(FailedItem {
+                                    action: (*item).clone(),
+                                    error: err.clone(),
+                                });
+                                rep.action_logs.push(ActionLogItem {
+                                    relative_path: item.relative_path.clone(),
+                                    action: item.action,
+                                    outcome: ActionLogOutcome::Skipped,
+                                    bytes: src_meta.len(),
+                                    verified: false,
+                                    error: Some(err),
+                                });
+                            }
+                            shared_completed.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    if !source_is_mtp {
+                        if let Some(exp_mtime) = item.expected_src_mtime {
+                            let actual_mtime = src_meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            if (actual_mtime - exp_mtime).abs() > 2 {
+                                let err = "Source file modified since last scan; please re-scan"
+                                    .to_string();
                                 if let Ok(mut rep) = report_mutex.lock() {
-                                    rep.archived_count += 1;
+                                    rep.skipped_count += 1;
+                                    rep.failed_items.push(FailedItem {
+                                        action: (*item).clone(),
+                                        error: err.clone(),
+                                    });
+                                    rep.action_logs.push(ActionLogItem {
+                                        relative_path: item.relative_path.clone(),
+                                        action: item.action,
+                                        outcome: ActionLogOutcome::Skipped,
+                                        bytes: src_meta.len(),
+                                        verified: false,
+                                        error: Some(err),
+                                    });
+                                }
+                                shared_completed.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                        }
+                    }
+
+                    if item.action == SyncActionKind::OverwriteModified {
+                        let archive_rel = if encrypt_pass.is_some() {
+                            format!("{}{}", item.relative_path, ENCRYPTED_EXT)
+                        } else {
+                            item.relative_path.clone()
+                        };
+                        if dst_root.join(&archive_rel).is_file() {
+                            if let Some(snap_id) = &archive_snapshot_id {
+                                match archive_existing_file(dst_root, &archive_rel, snap_id) {
+                                    Ok(_) => {
+                                        if let Ok(mut rep) = report_mutex.lock() {
+                                            rep.archived_count += 1;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let msg = format!("Archive before overwrite failed: {err}");
+                                        if let Ok(mut rep) = report_mutex.lock() {
+                                            rep.failed_items.push(FailedItem {
+                                                action: (*item).clone(),
+                                                error: msg.clone(),
+                                            });
+                                            rep.action_logs.push(ActionLogItem {
+                                                relative_path: item.relative_path.clone(),
+                                                action: item.action,
+                                                outcome: ActionLogOutcome::Failed,
+                                                bytes: src_meta.len(),
+                                                verified: false,
+                                                error: Some(msg),
+                                            });
+                                        }
+                                        shared_completed.fetch_add(1, Ordering::Relaxed);
+                                        continue;
+                                    }
                                 }
                             }
                         }
@@ -962,10 +1080,13 @@ where
                             }
                             let cur_bytes =
                                 shared_bytes.fetch_add(chunk_bytes, Ordering::Relaxed) + chunk_bytes;
+                            let cur_session =
+                                shared_session_bytes.fetch_add(chunk_bytes, Ordering::Relaxed)
+                                    + chunk_bytes;
                             if let Ok(mut pm) = progress_mutex.try_lock() {
                                 if pm.1.elapsed().as_millis() >= 60 {
                                     let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
-                                    let speed = (cur_bytes as f64 / elapsed_secs) as u64;
+                                    let speed = (cur_session as f64 / elapsed_secs) as u64;
                                     (pm.0)(SyncProgressEvent {
                                         stage: SyncStage::Copying,
                                         current_file: item.relative_path.clone(),
@@ -979,7 +1100,44 @@ where
                                 }
                             }
                         }
-                        CopyCallbackEvent::Verifying => {}
+                        CopyCallbackEvent::ResumedOffset(offset_bytes) => {
+                            // Already on disk — update progress bar without throttling or inflating speed
+                            let cur_bytes = shared_bytes
+                                .fetch_add(offset_bytes, Ordering::Relaxed)
+                                + offset_bytes;
+                            if let Ok(mut pm) = progress_mutex.try_lock() {
+                                let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
+                                let cur_session = shared_session_bytes.load(Ordering::Relaxed);
+                                let speed = (cur_session as f64 / elapsed_secs) as u64;
+                                (pm.0)(SyncProgressEvent {
+                                    stage: SyncStage::Copying,
+                                    current_file: item.relative_path.clone(),
+                                    completed_files: shared_completed.load(Ordering::Relaxed),
+                                    total_files,
+                                    bytes_transferred: cur_bytes,
+                                    total_bytes: total_transfer_bytes,
+                                    speed_bytes_per_sec: speed,
+                                });
+                                pm.1 = Instant::now();
+                            }
+                        }
+                        CopyCallbackEvent::Verifying => {
+                            if let Ok(mut pm) = progress_mutex.try_lock() {
+                                let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
+                                let cur_session = shared_session_bytes.load(Ordering::Relaxed);
+                                let speed = (cur_session as f64 / elapsed_secs) as u64;
+                                (pm.0)(SyncProgressEvent {
+                                    stage: SyncStage::Verifying,
+                                    current_file: item.relative_path.clone(),
+                                    completed_files: shared_completed.load(Ordering::Relaxed),
+                                    total_files,
+                                    bytes_transferred: shared_bytes.load(Ordering::Relaxed),
+                                    total_bytes: total_transfer_bytes,
+                                    speed_bytes_per_sec: speed,
+                                });
+                                pm.1 = Instant::now();
+                            }
+                        }
                     };
 
                     let copy_result = if let Some(pass) = encrypt_pass {
@@ -1094,8 +1252,12 @@ where
         });
 
         report = report_mutex.into_inner().unwrap();
+        if cancel_flag.load(Ordering::Relaxed) {
+            report.cancelled = true;
+        }
         completed_files = shared_completed.load(Ordering::Relaxed);
         bytes_transferred = shared_bytes.load(Ordering::Relaxed);
+        session_bytes_transferred = shared_session_bytes.load(Ordering::Relaxed);
         consecutive_io_errors = shared_consecutive_errors.load(Ordering::Relaxed);
         last_emit = progress_mutex.into_inner().unwrap().1;
     } else {
@@ -1192,37 +1354,45 @@ where
         }
 
         // Phase 3: Archive existing destination file before overwriting Modified file
-        if item.action == SyncActionKind::OverwriteModified && dst_path.is_file() {
-            if let Some(snap_id) = &archive_snapshot_id {
-                emit_progress(
-                    &mut on_progress,
-                    SyncStage::Archiving,
-                    &item.relative_path,
-                    completed_files,
-                    bytes_transferred,
-                    false,
-                    &mut last_emit,
-                );
-                match archive_existing_file(dst_root, &item.relative_path, snap_id) {
-                    Ok(_) => {
-                        report.archived_count += 1;
-                    }
-                    Err(err) => {
-                        let msg = format!("Archive before overwrite failed: {err}");
-                        report.failed_items.push(FailedItem {
-                            action: (*item).clone(),
-                            error: msg.clone(),
-                        });
-                        report.action_logs.push(ActionLogItem {
-                            relative_path: item.relative_path.clone(),
-                            action: item.action,
-                            outcome: ActionLogOutcome::Failed,
-                            bytes: src_meta.len(),
-                            verified: false,
-                            error: Some(msg),
-                        });
-                        completed_files += 1;
-                        continue;
+        if item.action == SyncActionKind::OverwriteModified {
+            let archive_rel = if encrypt_pass.is_some() {
+                format!("{}{}", item.relative_path, ENCRYPTED_EXT)
+            } else {
+                item.relative_path.clone()
+            };
+            if dst_root.join(&archive_rel).is_file() {
+                if let Some(snap_id) = &archive_snapshot_id {
+                    emit_progress(
+                        &mut on_progress,
+                        SyncStage::Archiving,
+                        &item.relative_path,
+                        completed_files,
+                        bytes_transferred,
+                        session_bytes_transferred,
+                        false,
+                        &mut last_emit,
+                    );
+                    match archive_existing_file(dst_root, &archive_rel, snap_id) {
+                        Ok(_) => {
+                            report.archived_count += 1;
+                        }
+                        Err(err) => {
+                            let msg = format!("Archive before overwrite failed: {err}");
+                            report.failed_items.push(FailedItem {
+                                action: (*item).clone(),
+                                error: msg.clone(),
+                            });
+                            report.action_logs.push(ActionLogItem {
+                                relative_path: item.relative_path.clone(),
+                                action: item.action,
+                                outcome: ActionLogOutcome::Failed,
+                                bytes: src_meta.len(),
+                                verified: false,
+                                error: Some(msg),
+                            });
+                            completed_files += 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -1234,6 +1404,7 @@ where
             &item.relative_path,
             completed_files,
             bytes_transferred,
+            session_bytes_transferred,
             false,
             &mut last_emit,
         );
@@ -1246,13 +1417,29 @@ where
                     rl.acquire(chunk_bytes, cancel_flag);
                 }
                 bytes_transferred = bytes_transferred.saturating_add(chunk_bytes);
+                session_bytes_transferred = session_bytes_transferred.saturating_add(chunk_bytes);
                 emit_progress(
                     &mut on_progress,
                     SyncStage::Copying,
                     &item.relative_path,
                     completed_files,
                     bytes_transferred,
+                    session_bytes_transferred,
                     false,
+                    &mut last_emit,
+                );
+            }
+            CopyCallbackEvent::ResumedOffset(offset_bytes) => {
+                // Already on disk — reflect progress without throttling or skewing live speed
+                bytes_transferred = bytes_transferred.saturating_add(offset_bytes);
+                emit_progress(
+                    &mut on_progress,
+                    SyncStage::Copying,
+                    &item.relative_path,
+                    completed_files,
+                    bytes_transferred,
+                    session_bytes_transferred,
+                    true,
                     &mut last_emit,
                 );
             }
@@ -1263,6 +1450,7 @@ where
                     &item.relative_path,
                     completed_files,
                     bytes_transferred,
+                    session_bytes_transferred,
                     true,
                     &mut last_emit,
                 );
@@ -1407,6 +1595,7 @@ where
             &trash_deletes,
             true,
             bytes_transferred,
+            session_bytes_transferred,
             &mut report,
             &mut completed_files,
             &mut consecutive_io_errors,
@@ -1417,10 +1606,7 @@ where
 
     // Phase 3.5: Prune old _BroSync_Archive snapshots according to retention policy
     if report.archived_count > 0 && !report.cancelled && report.aborted_reason.is_none() {
-        let policy = request
-            .archive_retention
-            .clone()
-            .unwrap_or_else(ArchiveRetentionPolicy::default);
+        let policy = request.archive_retention.clone().unwrap_or_default();
         let _ = prune_archive(dst_root, &policy);
     }
 
@@ -1438,6 +1624,7 @@ where
             "Flushing OS buffers to drive...",
             completed_files,
             bytes_transferred,
+            session_bytes_transferred,
             true,
             &mut last_emit,
         );
@@ -1453,6 +1640,7 @@ where
         "",
         completed_files,
         bytes_transferred,
+        session_bytes_transferred,
         true,
         &mut last_emit,
     );
@@ -1514,6 +1702,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: false,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -1572,6 +1761,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: false,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -1628,6 +1818,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: false,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -1700,6 +1891,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: false,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -1861,6 +2053,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: true,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -1914,6 +2107,7 @@ mod tests {
                 compare_method: CompareMethod::FastMetadata,
                 ignore_patterns: vec![],
                 detect_moves: false,
+                encrypted_mode: false,
             },
             &cancel,
             |_| {},
@@ -2040,5 +2234,116 @@ mod tests {
         assert_eq!(report.verified_count, 12);
         assert!(report.failed_items.is_empty());
         assert_eq!(fs::read_to_string(dst.path().join("item_7.txt")).unwrap(), "payload-7");
+    }
+
+    #[test]
+    fn resumable_copy_with_bandwidth_throttle_does_not_deadlock() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        // 768 KB file with 256 KB resume chunks and tight 1 MB/s throttle (burst = 256 KB < 512 KB resumed offset)
+        let payload: Vec<u8> = (0..(768 * 1024)).map(|i| (i % 241) as u8).collect();
+        let src_file = src.path().join("large.bin");
+        let dst_file = dst.path().join("large.bin");
+        fs::write(&src_file, &payload).unwrap();
+
+        // First attempt: cancel deterministically right after 512 KB (2 completed 256 KB chunks)
+        let cancel1 = AtomicBool::new(false);
+        let mut seen_bytes = 0u64;
+        let first_res = resumable_copy_large_file(
+            &src_file,
+            &dst_file,
+            256 * 1024,
+            false,
+            &cancel1,
+            &mut |evt| {
+                if let CopyCallbackEvent::Chunk(n) = evt {
+                    seen_bytes += n;
+                    if seen_bytes >= 512 * 1024 {
+                        cancel1.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+        );
+        assert!(matches!(first_res, Err(CoreError::Cancelled)));
+        assert!(part_file_path(&dst_file).exists());
+        assert!(resume_sidecar_path(&dst_file).exists());
+
+        // Second run via execute_sync_with_options with tight 1 MB/s throttle (burst 256 KB < resumed 512 KB)
+        let action = SyncActionItem {
+            relative_path: "large.bin".to_string(),
+            action: SyncActionKind::CopyNew,
+            expected_src_size: Some(payload.len() as u64),
+            expected_src_mtime: None,
+            move_from_path: None,
+        };
+        let cancel2 = AtomicBool::new(false);
+        let mut req2 = base_sync_request(
+            "res-2".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            true,
+            vec![action],
+        );
+        req2.max_bytes_per_sec = Some(1024 * 1024);
+
+        let r2 =
+            execute_sync_with_options(&req2, 128 * 1024, 256 * 1024, &cancel2, |_| {}).unwrap();
+        assert!(!r2.cancelled);
+        assert_eq!(r2.resumed_count, 1);
+        assert_eq!(r2.verified_count, 1);
+        assert_eq!(fs::read(&dst_file).unwrap(), payload);
+    }
+
+    #[test]
+    fn parallel_workers_enforce_stale_diff_and_set_cancelled_flag() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        fs::write(src.path().join("a.txt"), b"initial").unwrap();
+        fs::write(src.path().join("b.txt"), b"ok-file").unwrap();
+
+        // Simulate stale diff: a.txt changed size after scan
+        let actions = vec![
+            SyncActionItem {
+                relative_path: "a.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: Some(999), // mismatched!
+                expected_src_mtime: None,
+                move_from_path: None,
+            },
+            SyncActionItem {
+                relative_path: "b.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: Some(7),
+                expected_src_mtime: None,
+                move_from_path: None,
+            },
+        ];
+
+        let cancel = AtomicBool::new(false);
+        let mut req = base_sync_request(
+            "par-stale".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            actions,
+        );
+        req.parallel_workers = Some(2);
+
+        let report = execute_sync(&req, &cancel, |_| {}).unwrap();
+        assert_eq!(report.copied_count, 1);
+        assert_eq!(report.skipped_count, 1);
+        assert!(!dst.path().join("a.txt").exists());
+        assert!(dst.path().join("b.txt").exists());
+
+        // Pre-cancelled parallel run must report cancelled == true
+        let pre_cancel = AtomicBool::new(true);
+        let report_c = execute_sync(&req, &pre_cancel, |_| {}).unwrap();
+        assert!(report_c.cancelled);
     }
 }

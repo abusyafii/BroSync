@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, CheckCircle2, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArchiveRestore,
+  CheckCircle2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from "lucide-react";
 import { formatBytes, formatDate } from "../lib/format";
 import { listArchivedVersions, restoreArchivedVersion } from "../lib/tauri";
 import type { ArchivedVersion } from "../types/brosync";
@@ -15,7 +23,9 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
   const [versions, setVersions] = useState<ArchivedVersion[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
+    null,
+  );
   const [restoringPath, setRestoringPath] = useState<string | null>(null);
 
   const loadVersions = async () => {
@@ -29,7 +39,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
       const list = await listArchivedVersions(destPath.trim());
       setVersions(list);
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : String(err));
+      setFeedback({ type: "error", text: typeof err === "string" ? err : String(err) });
     } finally {
       setLoading(false);
     }
@@ -60,9 +70,12 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
     setFeedback(null);
     try {
       const restoredTo = await restoreArchivedVersion(v.archiveFilePath, root, v.relativePath);
-      setFeedback(`Restored to ${restoredTo}`);
+      setFeedback({ type: "success", text: `Restored to ${restoredTo}` });
     } catch (err) {
-      setFeedback(`Restore failed: ${typeof err === "string" ? err : String(err)}`);
+      setFeedback({
+        type: "error",
+        text: `Restore failed: ${typeof err === "string" ? err : String(err)}`,
+      });
     } finally {
       setRestoringPath(null);
     }
@@ -121,9 +134,19 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
         </div>
 
         {feedback && (
-          <div className="flex items-center gap-2 border-b border-neutral-800 bg-emerald-500/10 px-5 py-1.5 text-xs text-emerald-300">
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{feedback}</span>
+          <div
+            className={`flex items-center gap-2 border-b border-neutral-800 px-5 py-1.5 text-xs ${
+              feedback.type === "error"
+                ? "bg-rose-500/10 text-rose-300"
+                : "bg-emerald-500/10 text-emerald-300"
+            }`}
+          >
+            {feedback.type === "error" ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">{feedback.text}</span>
           </div>
         )}
 

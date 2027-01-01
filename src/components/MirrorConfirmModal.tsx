@@ -1,4 +1,4 @@
-import { AlertTriangle, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArchiveRestore, Trash2, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
 
 interface MirrorConfirmModalProps {
@@ -7,6 +7,7 @@ interface MirrorConfirmModalProps {
   deleteBytes: number;
   copyCount: number;
   useTrash: boolean;
+  archiveBeforeOverwrite: boolean;
   onUseTrashChange: (useTrash: boolean) => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -18,6 +19,7 @@ export function MirrorConfirmModal({
   deleteBytes,
   copyCount,
   useTrash,
+  archiveBeforeOverwrite,
   onUseTrashChange,
   onConfirm,
   onCancel,
@@ -61,26 +63,42 @@ export function MirrorConfirmModal({
           </div>
         </div>
 
-        {/* Safe Trash Toggle */}
-        <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3 text-xs">
-          <input
-            type="checkbox"
-            checked={useTrash}
-            onChange={(e) => onUseTrashChange(e.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
-          />
-          <div>
-            <div className="flex items-center gap-1.5 font-medium text-neutral-100">
-              <Trash2 className="h-3.5 w-3.5 text-neutral-300" />
-              Move removed files to Linux Trash (Recommended)
+        {/* Archive Info OR Safe Trash Toggle */}
+        {archiveBeforeOverwrite ? (
+          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs">
+            <ArchiveRestore className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+            <div>
+              <div className="font-medium text-cyan-200">
+                Safe Archive Active (_BroSync_Archive)
+              </div>
+              <p className="mt-0.5 text-[11px] text-neutral-300">
+                Removed files will be moved into{" "}
+                <code className="text-cyan-200">_BroSync_Archive/&lt;timestamp&gt;/</code> on the
+                destination drive so you can restore them anytime.
+              </p>
             </div>
-            <p className="mt-0.5 text-[11px] text-neutral-400">
-              {useTrash
-                ? "Removed files can be recovered from Trash. If Trash fails on a drive, BroSync will NOT permanently delete them."
-                : "WARNING: Unchecked — files will be permanently deleted and cannot be recovered!"}
-            </p>
           </div>
-        </label>
+        ) : (
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3 text-xs">
+            <input
+              type="checkbox"
+              checked={useTrash}
+              onChange={(e) => onUseTrashChange(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
+            />
+            <div>
+              <div className="flex items-center gap-1.5 font-medium text-neutral-100">
+                <Trash2 className="h-3.5 w-3.5 text-neutral-300" />
+                Move removed files to Linux Trash (Recommended)
+              </div>
+              <p className="mt-0.5 text-[11px] text-neutral-400">
+                {useTrash
+                  ? "Removed files can be recovered from Trash. If Trash fails on a drive, BroSync will NOT permanently delete them."
+                  : "WARNING: Unchecked — files will be permanently deleted and cannot be recovered!"}
+              </p>
+            </div>
+          </label>
+        )}
 
         <div className="mt-5 flex justify-end gap-2">
           <button
@@ -95,7 +113,11 @@ export function MirrorConfirmModal({
             onClick={onConfirm}
             className="rounded-md bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
           >
-            {useTrash ? "Move to Trash & Sync" : "Permanently Delete & Sync"}
+            {archiveBeforeOverwrite
+              ? "Archive & Sync"
+              : useTrash
+                ? "Move to Trash & Sync"
+                : "Permanently Delete & Sync"}
           </button>
         </div>
       </div>
