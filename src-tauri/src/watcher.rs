@@ -4,14 +4,18 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use brosync_core::{
-    default_profiles_path, list_mounted_drives, load_profiles, resolve_profile, scan_and_diff,
-    CompareMethod, DriveInfo, HotplugProfileNotification, ScanRequest,
+    append_history, default_profiles_path, execute_sync, generate_history_id,
+    get_profile_passphrase, list_mounted_drives, load_profiles, mark_profile_synced,
+    resolve_profile, scan_and_diff, CompareMethod, DiffStatus, DriveInfo,
+    HotplugProfileNotification, ScanRequest, ScheduleAction, SyncActionItem, SyncActionKind,
+    SyncHistoryEntry, SyncMode, SyncRequest,
 };
 use tauri::{AppHandle, Emitter};
 
+use crate::inhibitor::SleepInhibitor;
 use crate::logging;
 
 fn drive_signature(drives: &[DriveInfo]) -> HashSet<String> {
@@ -39,21 +43,53 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
-fn send_linux_desktop_notification(title: &str, body: &str) {
-    let icon_path = std::env::var("HOME")
-        .map(|h| format!("{h}/.local/share/icons/hicolor/128x128/apps/brosync.png"))
-        .unwrap_or_default();
+pub fn send_desktop_notification(title: &str, body: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let icon_path = std::env::var("HOME")
+            .map(|h| format!("{h}/.local/share/icons/hicolor/128x128/apps/brosync.png"))
+            .unwrap_or_default();
 
-    let mut cmd = Command::new("notify-send");
-    cmd.arg("--app-name=BroSync");
-    if !icon_path.is_empty() && Path::new(&icon_path).exists() {
-        cmd.arg("--icon").arg(&icon_path);
+        let mut cmd = Command::new("notify-send");
+        cmd.arg("--app-name=BroSync");
+        if !icon_path.is_empty() && Path::new(&icon_path).exists() {
+            cmd.arg("--icon").arg(&icon_path);
+        }
+        cmd.arg(title).arg(body);
+        let _ = cmd.spawn();
     }
-    cmd.arg(title).arg(body);
-    let _ = cmd.spawn();
+
+    #[cfg(target_os = "macos")]
+    {
+        let safe_title = title.replace('"', "\\\"");
+        let safe_body = body.replace('"', "\\\"");
+        let script = format!("display notification \"{safe_body}\" with title \"{safe_title}\"");
+        let _ = Command::new("osascript").args(["-e", &script]).spawn();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let safe_title = title.replace('\'', "''");
+        let safe_body = body.replace('\'', "''");
+        let ps = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+             $nodes = $xml.GetElementsByTagName('text'); $nodes[0].AppendChild($xml.CreateTextNode('{safe_title}')) | Out-Null; \
+             $nodes[1].AppendChild($xml.CreateTextNode('{safe_body}')) | Out-Null; \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('BroSync').Show($toast);"
+        );
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .spawn();
+    }
 }
 
-pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
+pub fn spawn_hotplug_watcher(
+    app: AppHandle,
+    is_busy: Arc<AtomicBool>,
+    prevent_sleep: Arc<AtomicBool>,
+) {
     thread::spawn(move || {
         let mut prev_drives = list_mounted_drives();
         let mut prev_sig = drive_signature(&prev_drives);
@@ -69,8 +105,8 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
 
             // Periodic Auto-Sync schedule check (every ~60 seconds)
             if ticks % 30 == 0 && !is_busy.load(Ordering::Relaxed) {
-                let now_secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 if let Ok(profiles) = load_profiles(&default_profiles_path()) {
@@ -90,7 +126,150 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                         let due = now_secs.saturating_sub(last) >= (interval_hrs as i64) * 3600;
                         if !due {
                             notified_schedule.remove(&profile.id);
-                        } else if notified_schedule.insert(profile.id.clone()) {
+                            continue;
+                        }
+
+                        // Optional automatic background Safe Copy execution
+                        if profile.schedule_action == ScheduleAction::AutoRunSafeCopy
+                            && profile.sync_mode == SyncMode::SafeCopy
+                            && Path::new(&profile.source_path).is_dir()
+                            && Path::new(&resolved.resolved_dest_path).is_dir()
+                        {
+                            if is_busy
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                            {
+                                let _inhibitor = SleepInhibitor::acquire(
+                                    prevent_sleep.load(Ordering::Relaxed),
+                                    "Scheduled background backup",
+                                );
+                                let cancel = AtomicBool::new(false);
+                                let passphrase = if profile.use_keyring {
+                                    get_profile_passphrase(&profile.id).ok().flatten()
+                                } else {
+                                    None
+                                };
+                                let encrypted_mode =
+                                    passphrase.as_deref().is_some_and(|p| !p.is_empty());
+
+                                if let Ok(scan) = scan_and_diff(
+                                    &ScanRequest {
+                                        source: profile.source_path.clone(),
+                                        destination: resolved.resolved_dest_path.clone(),
+                                        mode: SyncMode::SafeCopy,
+                                        compare_method: profile.compare_method,
+                                        ignore_patterns: profile.ignore_patterns.clone(),
+                                        detect_moves: profile.detect_moves,
+                                        encrypted_mode,
+                                        respect_ignore_files: profile.respect_ignore_files,
+                                        sync_empty_dirs: profile.sync_empty_dirs,
+                                        symlink_policy: profile.symlink_policy,
+                                    },
+                                    &cancel,
+                                    |_| {},
+                                ) {
+                                    let actions: Vec<SyncActionItem> = scan
+                                        .entries
+                                        .iter()
+                                        .filter(|e| e.default_selected)
+                                        .filter_map(|e| {
+                                            let action = match e.status {
+                                                DiffStatus::New => SyncActionKind::CopyNew,
+                                                DiffStatus::Modified => {
+                                                    SyncActionKind::OverwriteModified
+                                                }
+                                                DiffStatus::Moved => SyncActionKind::MoveRenamed,
+                                                _ => return None,
+                                            };
+                                            Some(SyncActionItem {
+                                                relative_path: e.relative_path.clone(),
+                                                action,
+                                                expected_src_size: e.src_size,
+                                                expected_src_mtime: e.src_mtime,
+                                                move_from_path: e.moved_from.clone(),
+                                            })
+                                        })
+                                        .collect();
+
+                                    if !actions.is_empty() || !scan.empty_dirs_to_create.is_empty() {
+                                        let req = SyncRequest {
+                                            scan_id: scan.scan_id,
+                                            source: profile.source_path.clone(),
+                                            destination: resolved.resolved_dest_path.clone(),
+                                            mode: SyncMode::SafeCopy,
+                                            use_trash: profile.use_trash,
+                                            verify_after_copy: profile.verify_after_copy,
+                                            archive_before_overwrite: profile
+                                                .archive_before_overwrite,
+                                            archive_retention: None,
+                                            max_bytes_per_sec: profile.max_bytes_per_sec,
+                                            parallel_workers: None,
+                                            encrypt_passphrase: passphrase,
+                                            profile_id: Some(profile.id.clone()),
+                                            profile_name: Some(profile.name.clone()),
+                                            compare_method: Some(profile.compare_method),
+                                            sync_empty_dirs: profile.sync_empty_dirs,
+                                            empty_dirs: scan.empty_dirs_to_create,
+                                            symlink_policy: profile.symlink_policy,
+                                            pre_sync_hook: profile.pre_sync_hook.clone(),
+                                            post_sync_hook: profile.post_sync_hook.clone(),
+                                            actions,
+                                        };
+                                        if let Ok(rep) = execute_sync(&req, &cancel, |_| {}) {
+                                            let done_ts = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .map(|d| d.as_secs() as i64)
+                                                .unwrap_or(now_secs);
+                                            let _ = append_history(
+                                                &brosync_core::default_history_path(),
+                                                SyncHistoryEntry {
+                                                    id: generate_history_id(),
+                                                    timestamp: done_ts,
+                                                    profile_id: Some(profile.id.clone()),
+                                                    profile_name: Some(profile.name.clone()),
+                                                    source: profile.source_path.clone(),
+                                                    destination: resolved
+                                                        .resolved_dest_path
+                                                        .clone(),
+                                                    mode: SyncMode::SafeCopy,
+                                                    compare_method: profile.compare_method,
+                                                    verify_after_copy: profile.verify_after_copy,
+                                                    report: rep.clone(),
+                                                },
+                                            );
+                                            if !rep.cancelled && rep.aborted_reason.is_none() {
+                                                let _ = mark_profile_synced(
+                                                    &default_profiles_path(),
+                                                    &profile.id,
+                                                    done_ts,
+                                                );
+                                                send_desktop_notification(
+                                                    "BroSync Auto-Backup Complete",
+                                                    &format!(
+                                                        "Profile '{}': {} copied, {} updated ({}).",
+                                                        profile.name,
+                                                        rep.copied_count,
+                                                        rep.updated_count,
+                                                        format_bytes_human(rep.bytes_transferred)
+                                                    ),
+                                                );
+                                                let _ = app.emit("brosync://auto-sync-finished", &profile.id);
+                                            }
+                                        }
+                                    } else {
+                                        let _ = mark_profile_synced(
+                                            &default_profiles_path(),
+                                            &profile.id,
+                                            now_secs,
+                                        );
+                                    }
+                                }
+                                is_busy.store(false, Ordering::SeqCst);
+                                continue;
+                            }
+                        }
+
+                        if notified_schedule.insert(profile.id.clone()) {
                             let drive_label = resolved
                                 .matched_drive_name
                                 .clone()
@@ -104,7 +283,7 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                                 pending_bytes: 0,
                             };
                             let _ = app.emit("brosync://profile-drive-connected", &payload);
-                            send_linux_desktop_notification(
+                            send_desktop_notification(
                                 "BroSync Scheduled Backup Due",
                                 &format!(
                                     "Profile '{}' is due for its {}-hour backup to '{}'.",
@@ -144,7 +323,7 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
             logging::write_log(
                 "INFO",
                 &format!(
-                    "Mount change detected ({} active external/MTP devices)",
+                    "Mount change detected ({} active external/MTP/network devices)",
                     current_drives.len()
                 ),
             );
@@ -169,7 +348,6 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                                 continue;
                             }
 
-                            // Run lightweight metadata quick-scan if both dirs exist
                             let mut pending_files = 0usize;
                             let mut pending_bytes = 0u64;
                             if Path::new(&profile.source_path).is_dir()
@@ -185,6 +363,9 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                                         ignore_patterns: profile.ignore_patterns.clone(),
                                         detect_moves: false,
                                         encrypted_mode: false,
+                                        respect_ignore_files: profile.respect_ignore_files,
+                                        sync_empty_dirs: false,
+                                        symlink_policy: profile.symlink_policy,
                                     },
                                     &cancel,
                                     |_| {},
@@ -220,7 +401,7 @@ pub fn spawn_hotplug_watcher(app: AppHandle, is_busy: Arc<AtomicBool>) {
                                     drive.name, profile.name
                                 )
                             };
-                            send_linux_desktop_notification("BroSync Backup Ready", &body);
+                            send_desktop_notification("BroSync Backup Ready", &body);
                             logging::write_log("INFO", &body);
                         }
                     }

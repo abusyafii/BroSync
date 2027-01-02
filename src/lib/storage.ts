@@ -1,4 +1,4 @@
-import type { CompareMethod, SyncMode } from "../types/brosync";
+import type { CompareMethod, SymlinkPolicy, SyncMode } from "../types/brosync";
 
 const STORAGE_KEY = "brosync.mvp.preferences.v1";
 
@@ -15,6 +15,11 @@ export interface StoredPreferences {
   archiveMaxGb: number;
   throttleMbPerSec: number; // 0 = Unlimited
   parallelWorkers: number; // 0 = Auto (1 HDD / 3 SSD)
+  closeToTray: boolean;
+  preventSleep: boolean;
+  respectIgnoreFiles: boolean;
+  syncEmptyDirs: boolean;
+  symlinkPolicy: SymlinkPolicy;
 }
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
@@ -30,6 +35,11 @@ const DEFAULT_PREFERENCES: StoredPreferences = {
   archiveMaxGb: 10,
   throttleMbPerSec: 0,
   parallelWorkers: 0,
+  closeToTray: false,
+  preventSleep: true,
+  respectIgnoreFiles: false,
+  syncEmptyDirs: false,
+  symlinkPolicy: "skip",
 };
 
 export function loadPreferences(): StoredPreferences {
@@ -74,6 +84,15 @@ export function loadPreferences(): StoredPreferences {
         typeof parsed.parallelWorkers === "number" && parsed.parallelWorkers >= 0
           ? parsed.parallelWorkers
           : 0,
+      closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : false,
+      preventSleep: typeof parsed.preventSleep === "boolean" ? parsed.preventSleep : true,
+      respectIgnoreFiles:
+        typeof parsed.respectIgnoreFiles === "boolean" ? parsed.respectIgnoreFiles : false,
+      syncEmptyDirs: typeof parsed.syncEmptyDirs === "boolean" ? parsed.syncEmptyDirs : false,
+      symlinkPolicy:
+        parsed.symlinkPolicy === "follow" || parsed.symlinkPolicy === "preserve"
+          ? parsed.symlinkPolicy
+          : "skip",
     };
   } catch {
     return DEFAULT_PREFERENCES;

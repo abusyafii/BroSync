@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-10B981?style=flat-square" />
+  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-10B981?style=flat-square" />
   <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" />
   <img alt="Rust 1.86+" src="https://img.shields.io/badge/Rust-1.86%2B-F74C00?style=flat-square&logo=rust&logoColor=white" />
@@ -33,18 +33,18 @@
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Visual Smart Diff** | Virtualized folder tree (`@tanstack/react-virtual`) handling 100,000+ files smoothly, tri-state folder checkboxes, status filters, live search, and per-file compatibility warnings. |
-| **Safe Copy & Mirror** | **Safe Copy** (green) copies new/updated files and never deletes orphans. **Mirror** (red) syncs deletions with an explicit confirmation modal, protected root checks, and **Linux Trash** by default. |
-| **External Drives & Android MTP** | Auto-detects mounted USB drives (`/media`, `/run/media`, `/mnt`) with partition UUIDs and Android phones via Linux GVFS MTP. Streams directly from **Android → External HDD/SSD** using a 256 KB RAM buffer (zero local disk staging). |
+| **Visual Smart Diff** | Virtualized folder tree (`@tanstack/react-virtual`) handling 100,000+ files smoothly, tri-state folder checkboxes, clickable column sorting, min-size filter, right-click context menu (Quick Diff / Image Preview, Open in File Manager, Add to Ignore), drag-and-drop folders, and keyboard shortcuts (`Ctrl+R`, `Ctrl+Enter`, `Ctrl+F`). |
+| **Safe Copy & Mirror** | **Safe Copy** (green) copies new/updated files and never deletes orphans. **Mirror** (red) syncs deletions with an explicit confirmation modal, protected root checks, and **Linux Trash** by default. Supports optional empty-directory sync, symlink policies, and pre/post-sync shell hooks. |
+| **External Drives, MTP & Network Shares** | Auto-detects mounted USB drives (Linux, macOS, Windows), Android phones via Linux GVFS MTP, and mounted Network/NAS shares (SMB/SFTP/NFS/WebDAV) with one-click **Safe Eject / Unmount**. Streams directly from **Android → External HDD/SSD** using a 256 KB RAM buffer (zero local disk staging). |
 | **Smart Move & Rename Detection** | Two-stage BLAKE3 fingerprinting pairs reorganized folders/files on the same drive and performs instant `fs::rename` (shown with **Cyan `Moved`** badges) instead of re-copying gigabytes. |
-| **Atomic & Resumable Transfers** | Writes to `.brosync.<name>.tmp`, flushes with `sync_data()`, preserves original `mtime`, atomically renames, and runs `syncfs` before reporting *Safe to Disconnect*. Large files (`>= 100 MiB`) support chunk-verified `.part` resume after disconnects. |
-| **Post-Copy BLAKE3 Verification** | Optional read-back BLAKE3 integrity check after flushing to catch faulty USB cables or failing flash drives. |
+| **Atomic, Pausable & Resumable Transfers** | Writes to `.brosync.<name>.tmp`, flushes with `sync_data()`, preserves original `mtime`, atomically renames, holds an OS sleep inhibitor (`systemd-inhibit`/`caffeinate`), supports **Pause / Resume** mid-transfer, and runs `syncfs` before reporting *Safe to Disconnect*. Large files (`>= 100 MiB`) support chunk-verified `.part` resume after disconnects. |
+| **Post-Copy BLAKE3 & Bit-Rot Audit** | Optional read-back BLAKE3 integrity verification on copy plus a **Cold-Storage Bit-Rot Integrity Audit (Scrub)** in the Drive Catalog and `brosync-cli verify` to catch silent drive corruption months later. |
 | **Safe Versioning (`BroSync Archive`)** | Optionally archives replaced/deleted files into `BroSync Archive/<timestamp>/` with retention policies (max versions, max days, max GB) and a built-in **Archive Restore** browser. |
 | **Offline Drive Catalog (SQLite FTS5)** | Automatically indexes backed-up drives so you can search across all **unplugged external drives** in milliseconds and detect **Cross-Drive Duplicates**. |
-| **Saved Profiles & Hotplug Alerts** | Save reusable profiles bound to stable partition UUIDs (survives mount path changes), receive Ubuntu desktop notifications on USB connect, and set per-profile auto-sync reminder intervals. |
-| **Throttling & SSD Concurrency** | Token-bucket bandwidth cap (`5`–`100 MB/s` or unlimited) and storage-aware copy workers (`1` sequential for rotational HDDs, up to `3–4` parallel workers for external SSDs). |
-| **Zero-Knowledge Vault Encryption** | Optional per-chunk streaming **ChaCha20-Poly1305 + Argon2id** encryption (`*.brosync.enc`) with in-memory session passphrases, decryptable in the GUI or via `brosync-cli decrypt`. |
-| **History, Reports & CLI** | Full backup history with per-file logs, `.json` / `.csv` / `.txt` export, rotating diagnostic logs, and a standalone headless `brosync-cli` for scripts and `cron`. |
+| **Saved Profiles, Batch Queue & System Tray** | Create, edit, and batch-run all online profiles in sequence (`Sync All Online`), minimize to System Tray with launch-on-login autostart, receive hotplug alerts, and configure per-profile scheduled reminders or automatic background Safe Copy. |
+| **Throttling, Ignore Presets & Concurrency** | Token-bucket bandwidth cap (`5`–`100 MB/s` or unlimited), storage-aware copy workers (`1` sequential for rotational HDDs, up to `3–4` parallel workers for SSDs), 1-click Ignore Presets, and `.brosyncignore` / `.gitignore` support. |
+| **Zero-Knowledge Vault Encryption** | Optional per-chunk streaming **ChaCha20-Poly1305 + Argon2id** encryption (`*.brosync.enc`) with `.brosync.vault.check` passphrase canary verification, optional OS Keyring profile storage, and secure CLI passphrase input (`--passphrase-env`, `--passphrase-file`, `--passphrase-prompt`). |
+| **History, Reports & CLI** | Full backup history with per-file logs, `.json` / `.csv` / `.txt` export, rotating diagnostic logs, and a standalone headless `brosync-cli` with `--json` output for scripts and `cron`. |
 
 ---
 
@@ -133,13 +133,16 @@ StartupWMClass=brosync
 
 | Command | Description |
 | :--- | :--- |
-| `brosync-cli drives` | List mounted USB drives (HDD/SSD type, FS, UUID, free space) & Android MTP devices |
-| `brosync-cli diff <src> <dst>` | Print a colored diff summary without modifying any files |
-| `brosync-cli run --profile <name>` | Run a saved backup profile with live progress bar |
-| `brosync-cli run --source <s> --dest <d>` | Run an ad-hoc backup with custom flags |
-| `brosync-cli search <query>` | Search the offline SQLite FTS5 drive catalog |
+| `brosync-cli drives [--json]` | List mounted USB drives (HDD/SSD type, FS, UUID, free space), Android MTP devices & network shares |
+| `brosync-cli profiles [--json]` | List saved backup profiles and online/offline target drive status |
+| `brosync-cli eject <mount_point>` | Safely flush, unmount, and power off an external drive |
+| `brosync-cli diff <src> <dst> [--json]` | Print a colored (or JSON) diff summary without modifying any files |
+| `brosync-cli run --profile <name>` | Run a saved backup profile (or `--all-online` / `--profiles a,b`) with live progress bar |
+| `brosync-cli run --source <s> --dest <d>` | Run an ad-hoc backup with custom flags (`--passphrase-env`, `--eject-after`, `--empty-dirs`, `--symlinks`) |
+| `brosync-cli search <query> [--json]` | Search the offline SQLite FTS5 drive catalog |
 | `brosync-cli index <mount_point>` | Index a mounted drive into the offline catalog |
-| `brosync-cli decrypt <in> <out>` | Decrypt a `.brosync.enc` file or encrypted vault directory |
+| `brosync-cli verify <mount_point> [--seed-hashes]` | Run a cold-storage BLAKE3 bit-rot integrity audit on an indexed drive |
+| `brosync-cli decrypt <in> <out>` | Decrypt a `.brosync.enc` file or encrypted vault directory (`--passphrase-prompt` / `--passphrase-env`) |
 
 ### Common CLI Examples
 ```bash
@@ -190,7 +193,7 @@ brosync-cli decrypt /media/user/SSD/Vault ~/RestoredTaxes --passphrase "your-pas
 
 ## Development & Testing
 ```bash
-# Run all 33 Rust core unit & integration tests
+# Run all 42 Rust core unit & integration tests
 cargo test -p brosync-core
 
 # Typecheck and build the React + Tailwind frontend

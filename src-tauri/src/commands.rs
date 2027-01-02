@@ -1,32 +1,44 @@
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brosync_core::{
-    append_history, clear_history as core_clear_history, default_catalog_db_path,
-    default_history_path, default_profiles_path, delete_profile as core_delete_profile,
-    export_history_entry_csv, export_history_entry_json, export_history_entry_txt,
-    find_cross_drive_duplicates as core_find_dupes, generate_history_id, index_drive_snapshot,
+    append_history, built_in_ignore_presets, clear_history as core_clear_history,
+    default_catalog_db_path, default_history_path, default_profiles_path,
+    delete_profile as core_delete_profile, delete_profile_passphrase as core_delete_passphrase,
+    execute_sync_controlled, export_history_entry_csv, export_history_entry_json,
+    export_history_entry_txt, find_cross_drive_duplicates as core_find_dupes, generate_history_id,
+    get_profile_passphrase as core_get_passphrase, index_drive_snapshot,
+    is_keyring_available as core_is_keyring_available,
     list_archived_versions as core_list_archived_versions,
     list_catalog_drives as core_list_catalog_drives, load_history, load_profiles,
     mark_profile_synced, remove_catalog_drive as core_remove_catalog_drive, resolve_profile,
     restore_archived_version as core_restore_archived_version,
-    search_catalog as core_search_catalog, split_path_into_drive_and_relative, upsert_profile,
-    ArchivedVersion, BackupProfile, CatalogDriveRecord, CatalogSearchHit, CompareMethod,
-    CrossDriveDuplicateGroup, DiskSpace, DriveInfo, IgnoreMatcher, ResolvedProfile, ScanPhase,
-    ScanProgressEvent, ScanRequest, ScanResult, SyncHistoryEntry, SyncProgressEvent, SyncReport,
+    safe_eject_drive as core_safe_eject_drive, search_catalog as core_search_catalog,
+    split_path_into_drive_and_relative, store_profile_passphrase as core_store_passphrase,
+    upsert_profile, verify_drive_integrity as core_verify_drive_integrity, ArchivedVersion,
+    BackupProfile, CatalogDriveRecord, CatalogSearchHit, CompareMethod, CrossDriveDuplicateGroup,
+    DiffPreviewLine, DiskSpace, DriveInfo, DriveScrubReport, EjectResult, FilePreviewResult,
+    IgnoreMatcher, IgnorePreset, PauseController, ResolvedProfile, ScanPhase, ScanProgressEvent,
+    ScanRequest, ScanResult, ScrubProgressEvent, SyncHistoryEntry, SyncProgressEvent, SyncReport,
     SyncRequest, DEFAULT_IGNORE_PATTERNS,
 };
 use tauri::ipc::Channel;
 use tauri::State;
 
+use crate::autostart;
+use crate::inhibitor::SleepInhibitor;
 use crate::logging;
 
 pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
+    pub pause_ctrl: Arc<PauseController>,
     pub is_busy: Arc<AtomicBool>,
+    pub close_to_tray: Arc<AtomicBool>,
+    pub prevent_sleep: Arc<AtomicBool>,
     pub last_scan_id: Arc<Mutex<Option<String>>>,
 }
 
@@ -34,7 +46,10 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            pause_ctrl: Arc::new(PauseController::new()),
             is_busy: Arc::new(AtomicBool::new(false)),
+            close_to_tray: Arc::new(AtomicBool::new(false)),
+            prevent_sleep: Arc::new(AtomicBool::new(true)),
             last_scan_id: Arc::new(Mutex::new(None)),
         }
     }
@@ -81,6 +96,17 @@ pub async fn get_disk_space(path: String) -> Result<DiskSpace, String> {
 }
 
 #[tauri::command]
+pub async fn safe_eject_drive(mount_point: String) -> Result<EjectResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = core_safe_eject_drive(Path::new(&mount_point)).map_err(|e| e.to_string())?;
+        logging::write_log("INFO", &format!("Safe eject '{mount_point}': {}", res.message));
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Safe eject task failed: {e}"))?
+}
+
+#[tauri::command]
 pub fn get_default_ignore_patterns() -> Vec<String> {
     DEFAULT_IGNORE_PATTERNS
         .iter()
@@ -89,8 +115,34 @@ pub fn get_default_ignore_patterns() -> Vec<String> {
 }
 
 #[tauri::command]
+pub fn get_ignore_presets() -> Vec<IgnorePreset> {
+    built_in_ignore_presets()
+}
+
+#[tauri::command]
 pub fn get_logs_path() -> String {
     logging::log_file_path().to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub fn set_app_runtime_prefs(
+    close_to_tray: bool,
+    prevent_sleep: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.close_to_tray.store(close_to_tray, Ordering::Relaxed);
+    state.prevent_sleep.store(prevent_sleep, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_autostart_enabled() -> bool {
+    autostart::get_autostart_enabled()
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    autostart::set_autostart_enabled(enabled)
 }
 
 #[tauri::command]
@@ -101,6 +153,10 @@ pub async fn scan_and_diff(
 ) -> Result<ScanResult, String> {
     let _guard = BusyGuard::acquire(&state.is_busy)?;
     state.cancel_flag.store(false, Ordering::SeqCst);
+    let _inhibitor = SleepInhibitor::acquire(
+        state.prevent_sleep.load(Ordering::Relaxed),
+        "Scanning directories",
+    );
 
     let cancel_flag = Arc::clone(&state.cancel_flag);
     let last_scan_id = Arc::clone(&state.last_scan_id);
@@ -192,8 +248,14 @@ pub async fn execute_sync(
 ) -> Result<SyncReport, String> {
     let _guard = BusyGuard::acquire(&state.is_busy)?;
     state.cancel_flag.store(false, Ordering::SeqCst);
+    state.pause_ctrl.resume();
+    let _inhibitor = SleepInhibitor::acquire(
+        state.prevent_sleep.load(Ordering::Relaxed),
+        "Backup transfer in progress",
+    );
 
     let cancel_flag = Arc::clone(&state.cancel_flag);
+    let pause_ctrl = Arc::clone(&state.pause_ctrl);
     let req_clone = request.clone();
 
     logging::write_log(
@@ -210,7 +272,7 @@ pub async fn execute_sync(
     );
 
     let report = tauri::async_runtime::spawn_blocking(move || {
-        brosync_core::execute_sync(&request, &cancel_flag, |evt| {
+        execute_sync_controlled(&request, &cancel_flag, Some(&pause_ctrl), |evt| {
             let _ = on_progress.send(evt);
         })
     })
@@ -244,7 +306,6 @@ pub async fn execute_sync(
         if let Some(pid) = req_clone.profile_id.as_deref() {
             let _ = mark_profile_synced(&default_profiles_path(), pid, now_secs);
         }
-        // Refresh offline SQLite drive catalog in background thread so sync UI returns immediately
         let dest_for_catalog = req_clone.destination.clone();
         std::thread::spawn(move || {
             auto_index_destination_drive(&dest_for_catalog);
@@ -272,10 +333,293 @@ pub async fn execute_sync(
 }
 
 #[tauri::command]
+pub fn pause_operation(state: State<'_, AppState>) -> Result<(), String> {
+    state.pause_ctrl.pause();
+    logging::write_log("INFO", "Sync paused by user");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resume_operation(state: State<'_, AppState>) -> Result<(), String> {
+    state.pause_ctrl.resume();
+    logging::write_log("INFO", "Sync resumed by user");
+    Ok(())
+}
+
+#[tauri::command]
 pub fn cancel_operation(state: State<'_, AppState>) -> Result<(), String> {
     state.cancel_flag.store(true, Ordering::SeqCst);
+    state.pause_ctrl.resume();
     logging::write_log("WARN", "Cancellation requested by user");
     Ok(())
+}
+
+// ============================================================
+// File Manager Reveal & Quick Diff / Image Preview
+// ============================================================
+
+#[tauri::command]
+pub fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    let open_target = if target.is_dir() {
+        target.to_path_buf()
+    } else if let Some(parent) = target.parent() {
+        if parent.exists() {
+            parent.to_path_buf()
+        } else {
+            return Err(format!("Path does not exist: {path}"));
+        }
+    } else {
+        return Err(format!("Path does not exist: {path}"));
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    Ok(())
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn image_mime_for_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn compute_simple_line_diff(old_text: &str, new_text: &str, max_lines: usize) -> Vec<DiffPreviewLine> {
+    let old_lines: Vec<&str> = old_text.lines().take(max_lines).collect();
+    let new_lines: Vec<&str> = new_text.lines().take(max_lines).collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+
+    while i < old_lines.len() || j < new_lines.len() {
+        if i < old_lines.len() && j < new_lines.len() && old_lines[i] == new_lines[j] {
+            out.push(DiffPreviewLine {
+                kind: "same".to_string(),
+                text: old_lines[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+            continue;
+        }
+        // Small lookahead window (8 lines) to resync after insertions/deletions
+        let mut found_in_new = None;
+        if i < old_lines.len() {
+            for k in (j + 1)..(j + 8).min(new_lines.len()) {
+                if old_lines[i] == new_lines[k] {
+                    found_in_new = Some(k);
+                    break;
+                }
+            }
+        }
+        let mut found_in_old = None;
+        if j < new_lines.len() {
+            for k in (i + 1)..(i + 8).min(old_lines.len()) {
+                if new_lines[j] == old_lines[k] {
+                    found_in_old = Some(k);
+                    break;
+                }
+            }
+        }
+
+        if let Some(k) = found_in_new {
+            while j < k {
+                out.push(DiffPreviewLine {
+                    kind: "added".to_string(),
+                    text: new_lines[j].to_string(),
+                });
+                j += 1;
+            }
+        } else if let Some(k) = found_in_old {
+            while i < k {
+                out.push(DiffPreviewLine {
+                    kind: "removed".to_string(),
+                    text: old_lines[i].to_string(),
+                });
+                i += 1;
+            }
+        } else {
+            if i < old_lines.len() {
+                out.push(DiffPreviewLine {
+                    kind: "removed".to_string(),
+                    text: old_lines[i].to_string(),
+                });
+                i += 1;
+            }
+            if j < new_lines.len() {
+                out.push(DiffPreviewLine {
+                    kind: "added".to_string(),
+                    text: new_lines[j].to_string(),
+                });
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn preview_diff_file(
+    source_root: String,
+    dest_root: String,
+    relative_path: String,
+) -> Result<FilePreviewResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src_path = Path::new(&source_root).join(&relative_path);
+        let dst_path = Path::new(&dest_root).join(&relative_path);
+
+        let meta_of = |p: &Path| -> (Option<u64>, Option<i64>) {
+            match fs::metadata(p) {
+                Ok(m) => {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64);
+                    (Some(m.len()), mt)
+                }
+                Err(_) => (None, None),
+            }
+        };
+
+        let (src_size, src_mtime) = meta_of(&src_path);
+        let (dst_size, dst_mtime) = meta_of(&dst_path);
+
+        // Image preview (up to 4 MiB each)
+        if let Some(mime) = image_mime_for_ext(Path::new(&relative_path)) {
+            let max_img = 4 * 1024 * 1024;
+            let load_img = |p: &Path, sz: Option<u64>| -> Option<String> {
+                if sz.unwrap_or(u64::MAX) > max_img {
+                    return None;
+                }
+                let bytes = fs::read(p).ok()?;
+                Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+            };
+            let src_img = load_img(&src_path, src_size);
+            let dst_img = load_img(&dst_path, dst_size);
+            let note = if src_img.is_none() && dst_img.is_none() {
+                Some("Image exceeds 4 MiB preview limit.".to_string())
+            } else {
+                None
+            };
+            return Ok(FilePreviewResult {
+                kind: "image".to_string(),
+                src_size,
+                dst_size,
+                src_mtime,
+                dst_mtime,
+                diff_lines: Vec::new(),
+                src_image_data_url: src_img,
+                dst_image_data_url: dst_img,
+                note,
+            });
+        }
+
+        // UTF-8 text diff preview (up to 512 KiB each)
+        let max_txt = 512 * 1024;
+        if src_size.unwrap_or(0) <= max_txt && dst_size.unwrap_or(0) <= max_txt {
+            let src_bytes = fs::read(&src_path).ok();
+            let dst_bytes = fs::read(&dst_path).ok();
+            let is_text = |b: &Option<Vec<u8>>| -> bool {
+                match b {
+                    None => true,
+                    Some(v) => !v.contains(&0) && std::str::from_utf8(v).is_ok(),
+                }
+            };
+            if (src_bytes.is_some() || dst_bytes.is_some())
+                && is_text(&src_bytes)
+                && is_text(&dst_bytes)
+            {
+                let old_s = dst_bytes
+                    .as_deref()
+                    .and_then(|v| std::str::from_utf8(v).ok())
+                    .unwrap_or("");
+                let new_s = src_bytes
+                    .as_deref()
+                    .and_then(|v| std::str::from_utf8(v).ok())
+                    .unwrap_or("");
+                let diff_lines = compute_simple_line_diff(old_s, new_s, 350);
+                let truncated = old_s.lines().count() > 350 || new_s.lines().count() > 350;
+                return Ok(FilePreviewResult {
+                    kind: "text".to_string(),
+                    src_size,
+                    dst_size,
+                    src_mtime,
+                    dst_mtime,
+                    diff_lines,
+                    src_image_data_url: None,
+                    dst_image_data_url: None,
+                    note: if truncated {
+                        Some("Preview truncated at 350 lines.".to_string())
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
+
+        Ok(FilePreviewResult {
+            kind: "binary".to_string(),
+            src_size,
+            dst_size,
+            src_mtime,
+            dst_mtime,
+            diff_lines: Vec::new(),
+            src_image_data_url: None,
+            dst_image_data_url: None,
+            note: Some("Binary or large file (> 512 KiB) — showing metadata comparison only.".to_string()),
+        })
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {e}"))?
 }
 
 // ============================================================
@@ -320,6 +664,7 @@ pub async fn save_profile(mut profile: BackupProfile) -> Result<ResolvedProfile,
 #[tauri::command]
 pub async fn delete_profile(id: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _ = core_delete_passphrase(&id);
         let removed =
             core_delete_profile(&default_profiles_path(), &id).map_err(|e| e.to_string())?;
         if removed {
@@ -381,7 +726,7 @@ pub async fn export_history_report(
 }
 
 // ============================================================
-// Phase 3: Archive Versioning & Offline Drive Catalog Commands
+// Phase 3: Archive Versioning, Offline Drive Catalog & Bit-Rot Audit
 // ============================================================
 
 #[tauri::command]
@@ -468,6 +813,54 @@ pub async fn index_drive_now(
 }
 
 #[tauri::command]
+pub async fn verify_drive_integrity(
+    drive_uuid: String,
+    drive_label: String,
+    mount_point: String,
+    seed_missing_hashes: bool,
+    on_progress: Channel<ScrubProgressEvent>,
+    state: State<'_, AppState>,
+) -> Result<DriveScrubReport, String> {
+    let _guard = BusyGuard::acquire(&state.is_busy)?;
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let _inhibitor = SleepInhibitor::acquire(
+        state.prevent_sleep.load(Ordering::Relaxed),
+        "Verifying drive integrity (BLAKE3 scrub)",
+    );
+    let cancel_flag = Arc::clone(&state.cancel_flag);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = core_verify_drive_integrity(
+            &default_catalog_db_path(),
+            &drive_uuid,
+            &drive_label,
+            Path::new(&mount_point),
+            seed_missing_hashes,
+            &cancel_flag,
+            |evt| {
+                let _ = on_progress.send(evt);
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        logging::write_log(
+            "INFO",
+            &format!(
+                "Drive integrity audit '{}': ok={}, corrupted={}, modified={}, missing={}, newly_hashed={}",
+                drive_label,
+                report.verified_ok,
+                report.corrupted_count,
+                report.modified_count,
+                report.missing_count,
+                report.newly_hashed_count
+            ),
+        );
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("Integrity audit task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn search_catalog(
     query: String,
     drive_uuid: Option<String>,
@@ -495,7 +888,7 @@ pub async fn find_cross_drive_duplicates(
         let live = brosync_core::list_mounted_drives();
         core_find_dupes(
             &default_catalog_db_path(),
-            min_size_bytes.unwrap_or(1024 * 1024), // default 1 MiB+
+            min_size_bytes.unwrap_or(1024 * 1024),
             &live,
             100,
         )
@@ -516,7 +909,7 @@ pub async fn remove_catalog_drive(drive_uuid: String) -> Result<bool, String> {
 }
 
 // ============================================================
-// Phase 4: Zero-Knowledge Vault Decryption
+// Phase 4 & v1.3: Vault Decryption & OS Keyring Bridge
 // ============================================================
 
 #[tauri::command]
@@ -540,4 +933,36 @@ pub async fn decrypt_vault_path(
     })
     .await
     .map_err(|e| format!("Decryption task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn is_keyring_available() -> bool {
+    core_is_keyring_available()
+}
+
+#[tauri::command]
+pub async fn store_profile_passphrase(profile_id: String, passphrase: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        core_store_passphrase(&profile_id, &passphrase).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Keyring store task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_profile_passphrase(profile_id: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        core_get_passphrase(&profile_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Keyring lookup task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_profile_passphrase(profile_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        core_delete_passphrase(&profile_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Keyring delete task failed: {e}"))?
 }

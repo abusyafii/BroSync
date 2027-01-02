@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
 
+use crate::differ::compute_blake3_file;
 use crate::history::default_data_dir;
 use crate::models::{
     CatalogDriveRecord, CatalogSearchHit, CoreError, CrossDriveDuplicateGroup, DriveInfo,
+    DriveScrubReport, ScrubIssue, ScrubProgressEvent, ScrubStatus,
 };
 use crate::scanner::ScannedFile;
 
@@ -129,6 +132,36 @@ pub fn index_drive_snapshot(
     )
     .map_err(|e| CoreError::Database(e.to_string()))?;
 
+    // Capture existing BLAKE3 hashes for unchanged files so re-indexing preserves cold-storage baselines
+    let mut existing_hashes: HashMap<(String, i64, i64), String> = HashMap::new();
+    {
+        let mut hstmt = tx
+            .prepare(
+                "SELECT root_subpath, relative_path, size_bytes, mtime, blake3_hash
+                 FROM catalog_entries
+                 WHERE drive_uuid = ?1 AND blake3_hash IS NOT NULL",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = hstmt
+            .query_map(params![uuid], |row| {
+                let rs: String = row.get(0)?;
+                let rp: String = row.get(1)?;
+                let sz: i64 = row.get(2)?;
+                let mt: i64 = row.get(3)?;
+                let h: String = row.get(4)?;
+                let full_rel = if rs.is_empty() {
+                    rp
+                } else {
+                    format!("{rs}/{rp}")
+                };
+                Ok((full_rel, sz, mt, h))
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        for r in rows.flatten() {
+            existing_hashes.insert((r.0, r.1, r.2), r.3);
+        }
+    }
+
     // Replace previous entries without creating overlapping root/subpath duplicates
     if normalized_root.is_empty() {
         tx.execute(
@@ -159,12 +192,22 @@ pub fn index_drive_snapshot(
                 "
                 INSERT INTO catalog_entries
                     (drive_uuid, root_subpath, relative_path, file_name, size_bytes, mtime, blake3_hash, indexed_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 ",
             )
             .map_err(|e| CoreError::Database(e.to_string()))?;
 
         for f in files {
+            let full_rel = if normalized_root.is_empty() {
+                f.relative_path.clone()
+            } else {
+                format!("{normalized_root}/{}", f.relative_path)
+            };
+            let hash_to_store = f.blake3_hash.as_deref().or_else(|| {
+                existing_hashes
+                    .get(&(full_rel, f.size as i64, f.mtime))
+                    .map(|s| s.as_str())
+            });
             stmt.execute(params![
                 uuid,
                 normalized_root,
@@ -172,6 +215,7 @@ pub fn index_drive_snapshot(
                 f.file_name,
                 f.size as i64,
                 f.mtime,
+                hash_to_store,
                 now
             ])
             .map_err(|e| CoreError::Database(e.to_string()))?;
@@ -455,10 +499,245 @@ pub fn remove_catalog_drive(db_path: &Path, drive_uuid: &str) -> Result<bool, Co
     Ok(affected > 0)
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+/// Cold-Storage Integrity Audit (Bit-Rot Scrub):
+/// Streams through all cataloged entries for `drive_uuid` mounted at `mount_point`,
+/// recomputes BLAKE3 checksums, and flags bit-rot (`Corrupted`), modified metadata, or missing files.
+/// When `seed_missing_hashes` is true, files without a baseline BLAKE3 hash get hashed and saved for future audits.
+pub fn verify_drive_integrity<F>(
+    db_path: &Path,
+    drive_uuid: &str,
+    drive_label: &str,
+    mount_point: &Path,
+    seed_missing_hashes: bool,
+    cancel_flag: &AtomicBool,
+    mut on_progress: F,
+) -> Result<DriveScrubReport, CoreError>
+where
+    F: FnMut(ScrubProgressEvent),
+{
+    let start = Instant::now();
+    let mut report = DriveScrubReport {
+        drive_uuid: drive_uuid.to_string(),
+        drive_label: drive_label.to_string(),
+        ..Default::default()
+    };
+
+    if !db_path.exists() {
+        return Ok(report);
+    }
+    if !mount_point.is_dir() {
+        return Err(CoreError::PathNotFound(mount_point.display().to_string()));
+    }
+
+    let mut conn = open_db(db_path)?;
+    let entries: Vec<(i64, String, String, u64, i64, Option<String>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, root_subpath, relative_path, size_bytes, mtime, blake3_hash
+                 FROM catalog_entries
+                 WHERE drive_uuid = ?1
+                 ORDER BY root_subpath, relative_path",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![drive_uuid], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?.max(0) as u64,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Database(e.to_string()))?
+    };
+
+    report.total_entries = entries.len();
+    let mut hashes_to_seed: Vec<(i64, String)> = Vec::new();
+    let mut last_emit = Instant::now();
+
+    for (idx, (row_id, root_subpath, rel_path, expected_size, expected_mtime, stored_hash)) in
+        entries.into_iter().enumerate()
+    {
+        if cancel_flag.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+
+        let display_rel = if root_subpath.is_empty() {
+            rel_path.clone()
+        } else {
+            format!("{root_subpath}/{rel_path}")
+        };
+        let disk_path = if root_subpath.is_empty() {
+            mount_point.join(&rel_path)
+        } else {
+            mount_point.join(&root_subpath).join(&rel_path)
+        };
+
+        if idx == 0 || last_emit.elapsed().as_millis() >= 60 {
+            on_progress(ScrubProgressEvent {
+                checked_files: idx,
+                total_files: report.total_entries,
+                current_file: display_rel.clone(),
+                corrupted_so_far: report.corrupted_count,
+            });
+            last_emit = Instant::now();
+        }
+
+        let meta = match fs::metadata(&disk_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.missing_count += 1;
+                report.issues.push(ScrubIssue {
+                    relative_path: display_rel,
+                    status: ScrubStatus::Missing,
+                    expected_hash: stored_hash,
+                    actual_hash: None,
+                    message: "File no longer exists on drive".to_string(),
+                });
+                continue;
+            }
+            Err(e) => {
+                report.unreadable_count += 1;
+                report.issues.push(ScrubIssue {
+                    relative_path: display_rel,
+                    status: ScrubStatus::Unreadable,
+                    expected_hash: stored_hash,
+                    actual_hash: None,
+                    message: format!("Cannot read file metadata: {e}"),
+                });
+                continue;
+            }
+        };
+
+        let actual_size = meta.len();
+        let actual_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        if actual_size != expected_size || (actual_mtime - expected_mtime).abs() > 2 {
+            report.modified_count += 1;
+            report.issues.push(ScrubIssue {
+                relative_path: display_rel,
+                status: ScrubStatus::Modified,
+                expected_hash: stored_hash,
+                actual_hash: None,
+                message: format!(
+                    "Metadata changed since indexing (size {expected_size} -> {actual_size})"
+                ),
+            });
+            continue;
+        }
+
+        match stored_hash {
+            Some(expected_hex) => match compute_blake3_file(&disk_path, cancel_flag) {
+                Ok(digest) => {
+                    report.bytes_verified = report.bytes_verified.saturating_add(actual_size);
+                    let actual_hex = hex_encode(&digest);
+                    if actual_hex == expected_hex {
+                        report.verified_ok += 1;
+                    } else {
+                        report.corrupted_count += 1;
+                        report.issues.push(ScrubIssue {
+                            relative_path: display_rel,
+                            status: ScrubStatus::Corrupted,
+                            expected_hash: Some(expected_hex),
+                            actual_hash: Some(actual_hex),
+                            message: "BIT-ROT DETECTED: size & timestamp unchanged, but BLAKE3 checksum failed!"
+                                .to_string(),
+                        });
+                    }
+                }
+                Err(CoreError::Cancelled) => {
+                    report.cancelled = true;
+                    break;
+                }
+                Err(e) => {
+                    report.unreadable_count += 1;
+                    report.issues.push(ScrubIssue {
+                        relative_path: display_rel,
+                        status: ScrubStatus::Unreadable,
+                        expected_hash: Some(expected_hex),
+                        actual_hash: None,
+                        message: format!("Read error during hash check: {e}"),
+                    });
+                }
+            },
+            None => {
+                if seed_missing_hashes {
+                    match compute_blake3_file(&disk_path, cancel_flag) {
+                        Ok(digest) => {
+                            report.bytes_verified = report.bytes_verified.saturating_add(actual_size);
+                            hashes_to_seed.push((row_id, hex_encode(&digest)));
+                            report.newly_hashed_count += 1;
+                        }
+                        Err(CoreError::Cancelled) => {
+                            report.cancelled = true;
+                            break;
+                        }
+                        Err(e) => {
+                            report.unreadable_count += 1;
+                            report.issues.push(ScrubIssue {
+                                relative_path: display_rel,
+                                status: ScrubStatus::Unreadable,
+                                expected_hash: None,
+                                actual_hash: None,
+                                message: format!("Read error while seeding baseline hash: {e}"),
+                            });
+                        }
+                    }
+                } else {
+                    report.unhashed_count += 1;
+                }
+            }
+        }
+    }
+
+    if !hashes_to_seed.is_empty() {
+        if let Ok(tx) = conn.transaction() {
+            if let Ok(mut stmt) =
+                tx.prepare("UPDATE catalog_entries SET blake3_hash = ?1 WHERE id = ?2")
+            {
+                for (id, hash) in hashes_to_seed {
+                    let _ = stmt.execute(params![hash, id]);
+                }
+            }
+            let _ = tx.commit();
+        }
+    }
+
+    on_progress(ScrubProgressEvent {
+        checked_files: report.total_entries,
+        total_files: report.total_entries,
+        current_file: String::new(),
+        corrupted_so_far: report.corrupted_count,
+    });
+
+    report.duration_ms = start.elapsed().as_millis() as u64;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::DeviceKind;
+    use filetime::{set_file_mtime, FileTime};
     use tempfile::tempdir;
 
     fn mock_drive(uuid: &str, name: &str) -> DriveInfo {
@@ -476,6 +755,18 @@ mod tests {
         }
     }
 
+    fn mock_file(rel: &str, name: &str, size: u64, mtime: i64) -> ScannedFile {
+        ScannedFile {
+            relative_path: rel.to_string(),
+            file_name: name.to_string(),
+            size,
+            mtime,
+            is_symlink: false,
+            symlink_target: None,
+            blake3_hash: None,
+        }
+    }
+
     #[test]
     fn indexes_searches_fts5_and_finds_cross_drive_duplicates() {
         let dir = tempdir().unwrap();
@@ -485,25 +776,20 @@ mod tests {
         let d2 = mock_drive("UUID-SG-2", "Seagate_4TB");
 
         let files1 = vec![
-            ScannedFile {
-                relative_path: "Clients/Client_Final_Render.mov".to_string(),
-                file_name: "Client_Final_Render.mov".to_string(),
-                size: 500_000_000,
-                mtime: 1_760_000_000,
-            },
-            ScannedFile {
-                relative_path: "Docs/invoice_2026.pdf".to_string(),
-                file_name: "invoice_2026.pdf".to_string(),
-                size: 120_000,
-                mtime: 1_760_000_100,
-            },
+            mock_file(
+                "Clients/Client_Final_Render.mov",
+                "Client_Final_Render.mov",
+                500_000_000,
+                1_760_000_000,
+            ),
+            mock_file("Docs/invoice_2026.pdf", "invoice_2026.pdf", 120_000, 1_760_000_100),
         ];
-        let files2 = vec![ScannedFile {
-            relative_path: "Archive/Client_Final_Render.mov".to_string(),
-            file_name: "Client_Final_Render.mov".to_string(),
-            size: 500_000_000,
-            mtime: 1_760_000_000,
-        }];
+        let files2 = vec![mock_file(
+            "Archive/Client_Final_Render.mov",
+            "Client_Final_Render.mov",
+            500_000_000,
+            1_760_000_000,
+        )];
 
         index_drive_snapshot(&db, &d1, "Backups", &files1).unwrap();
         index_drive_snapshot(&db, &d2, "Vault", &files2).unwrap();
@@ -543,12 +829,7 @@ mod tests {
             &db,
             &d1,
             "Photos",
-            &[ScannedFile {
-                relative_path: "beach.jpg".to_string(),
-                file_name: "beach.jpg".to_string(),
-                size: 2048,
-                mtime: 1_760_000_000,
-            }],
+            &[mock_file("beach.jpg", "beach.jpg", 2048, 1_760_000_000)],
         )
         .unwrap();
 
@@ -557,12 +838,7 @@ mod tests {
             &db,
             &d1,
             "",
-            &[ScannedFile {
-                relative_path: "Photos/beach.jpg".to_string(),
-                file_name: "beach.jpg".to_string(),
-                size: 2048,
-                mtime: 1_760_000_000,
-            }],
+            &[mock_file("Photos/beach.jpg", "beach.jpg", 2048, 1_760_000_000)],
         )
         .unwrap();
 
@@ -576,15 +852,57 @@ mod tests {
             &db,
             &d1,
             "Photos",
-            &[ScannedFile {
-                relative_path: "beach.jpg".to_string(),
-                file_name: "beach.jpg".to_string(),
-                size: 2048,
-                mtime: 1_760_000_000,
-            }],
+            &[mock_file("beach.jpg", "beach.jpg", 2048, 1_760_000_000)],
         )
         .unwrap();
         let hits2 = search_catalog(&db, "beach.jpg", None, &[], 20).unwrap();
         assert_eq!(hits2.len(), 1);
+    }
+
+    #[test]
+    fn bit_rot_scrub_seeds_hashes_and_detects_silent_corruption() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("brosync.db");
+        let mount = dir.path().join("fake_hdd");
+        fs::create_dir_all(&mount).unwrap();
+
+        let file_path = mount.join("archive.bin");
+        fs::write(&file_path, b"PERFECT_DATA_1234").unwrap();
+        set_file_mtime(&file_path, FileTime::from_unix_time(1_760_000_000, 0)).unwrap();
+
+        let mut d = mock_drive("UUID-COLD-1", "ColdArchive");
+        d.mount_point = mount.to_string_lossy().into_owned();
+        index_drive_snapshot(
+            &db,
+            &d,
+            "",
+            &[mock_file("archive.bin", "archive.bin", 17, 1_760_000_000)],
+        )
+        .unwrap();
+
+        let cancel = AtomicBool::new(false);
+        // Pass 1: seed baseline BLAKE3 hash
+        let seed_rep =
+            verify_drive_integrity(&db, "UUID-COLD-1", "ColdArchive", &mount, true, &cancel, |_| {})
+                .unwrap();
+        assert_eq!(seed_rep.newly_hashed_count, 1);
+        assert_eq!(seed_rep.corrupted_count, 0);
+
+        // Pass 2: verify healthy file
+        let ok_rep =
+            verify_drive_integrity(&db, "UUID-COLD-1", "ColdArchive", &mount, true, &cancel, |_| {})
+                .unwrap();
+        assert_eq!(ok_rep.verified_ok, 1);
+        assert_eq!(ok_rep.corrupted_count, 0);
+
+        // Simulate silent bit-rot: flip 1 byte while keeping exact size and mtime!
+        fs::write(&file_path, b"PERFECT_DATA_1235").unwrap();
+        set_file_mtime(&file_path, FileTime::from_unix_time(1_760_000_000, 0)).unwrap();
+
+        let rot_rep =
+            verify_drive_integrity(&db, "UUID-COLD-1", "ColdArchive", &mount, true, &cancel, |_| {})
+                .unwrap();
+        assert_eq!(rot_rep.corrupted_count, 1);
+        assert_eq!(rot_rep.issues[0].status, ScrubStatus::Corrupted);
     }
 }

@@ -1,10 +1,15 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
   File,
   Folder,
   FolderOpen,
@@ -12,14 +17,30 @@ import {
 } from "lucide-react";
 import { formatBytes, formatDate } from "../lib/format";
 import type { FlatTreeRow, TriState } from "../lib/tree";
-import type { DiffStatus, SyncMode } from "../types/brosync";
+import type { DiffStatus, SyncMode, TreeSortDir, TreeSortField } from "../types/brosync";
 
 interface DiffTreeViewProps {
   rows: FlatTreeRow[];
   syncMode: SyncMode;
+  sortField: TreeSortField;
+  sortDir: TreeSortDir;
+  onSortChange: (field: TreeSortField) => void;
   onToggleFolder: (folderId: string) => void;
   onToggleFolderSelection: (actionablePaths: string[], currentState: TriState) => void;
   onToggleFileSelection: (relativePath: string) => void;
+  onPreviewFile: (relativePath: string) => void;
+  onRevealPath: (side: "source" | "dest", relativePath: string) => void;
+  onAddIgnorePattern: (pattern: string) => void;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  kind: "folder" | "file";
+  relativePath: string;
+  fileName: string;
+  hasSource: boolean;
+  hasDest: boolean;
 }
 
 function StatusBadge({ status }: { status: DiffStatus }) {
@@ -87,11 +108,29 @@ function ActionLabel({
 export function DiffTreeView({
   rows,
   syncMode,
+  sortField,
+  sortDir,
+  onSortChange,
   onToggleFolder,
   onToggleFolderSelection,
   onToggleFileSelection,
+  onPreviewFile,
+  onRevealPath,
+  onAddIgnorePattern,
 }: DiffTreeViewProps) {
   const parentRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [contextMenu]);
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -100,26 +139,69 @@ export function DiffTreeView({
     overscan: 18,
   });
 
+  const SortIcon = ({ field }: { field: TreeSortField }) => {
+    if (sortField !== field) return null;
+    return sortDir === "asc" ? (
+      <ArrowUp className="inline h-3 w-3 text-neutral-200" />
+    ) : (
+      <ArrowDown className="inline h-3 w-3 text-neutral-200" />
+    );
+  };
+
+  const extOf = (name: string): string | null => {
+    const idx = name.lastIndexOf(".");
+    if (idx <= 0 || idx === name.length - 1) return null;
+    return `*${name.slice(idx)}`;
+  };
+
   if (rows.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[#0D0D0D] p-8 text-center text-neutral-400">
         <p className="text-sm font-medium text-neutral-300">No files match the current filters.</p>
         <p className="mt-1 text-xs text-neutral-500">
-          Toggle status pills above or clear your search query to view items.
+          Toggle status pills above or clear your search/size filter to view items.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#0D0D0D]">
-      {/* Column Header */}
+    <div className="relative flex min-h-0 flex-1 flex-col bg-[#0D0D0D]">
+      {/* Sortable Column Header */}
       <div className="grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-800/90 bg-[#141414] px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-        <span>Name / Path</span>
-        <span>Status</span>
-        <span className="text-right">Source Size</span>
+        <button
+          type="button"
+          onClick={() => onSortChange("name")}
+          className="flex items-center gap-1 text-left hover:text-neutral-100"
+        >
+          <span>Name / Path</span>
+          <SortIcon field="name" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onSortChange("status")}
+          className="flex items-center gap-1 text-left hover:text-neutral-100"
+        >
+          <span>Status</span>
+          <SortIcon field="status" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onSortChange("size")}
+          className="flex items-center justify-end gap-1 text-right hover:text-neutral-100"
+        >
+          <SortIcon field="size" />
+          <span>Source Size</span>
+        </button>
         <span className="text-right">Dest Size</span>
-        <span className="text-right">Modified</span>
+        <button
+          type="button"
+          onClick={() => onSortChange("modified")}
+          className="flex items-center justify-end gap-1 text-right hover:text-neutral-100"
+        >
+          <SortIcon field="modified" />
+          <span>Modified</span>
+        </button>
         <span className="text-right">Action</span>
       </div>
 
@@ -137,6 +219,34 @@ export function DiffTreeView({
             return (
               <div
                 key={row.kind === "folder" ? `d:${row.id}` : `f:${row.id}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const menuW = 220;
+                  const menuH = 195;
+                  const clampedX = Math.min(e.clientX, window.innerWidth - menuW - 8);
+                  const clampedY = Math.min(e.clientY, window.innerHeight - menuH - 8);
+                  if (row.kind === "folder") {
+                    setContextMenu({
+                      x: clampedX,
+                      y: clampedY,
+                      kind: "folder",
+                      relativePath: row.id,
+                      fileName: row.name,
+                      hasSource: true,
+                      hasDest: true,
+                    });
+                  } else {
+                    setContextMenu({
+                      x: clampedX,
+                      y: clampedY,
+                      kind: "file",
+                      relativePath: row.entry.relativePath,
+                      fileName: row.entry.fileName,
+                      hasSource: row.entry.srcSize !== null,
+                      hasDest: row.entry.dstSize !== null,
+                    });
+                  }
+                }}
                 style={{
                   position: "absolute",
                   top: 0,
@@ -145,7 +255,7 @@ export function DiffTreeView({
                   height: `${virtualRow.size}px`,
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
-                className="grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-900 px-4 text-xs hover:bg-[#171717]"
+                className="group grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-900 px-4 text-xs hover:bg-[#171717]"
               >
                 {row.kind === "folder" ? (
                   <>
@@ -243,7 +353,7 @@ export function DiffTreeView({
                         title={
                           row.entry.movedFrom
                             ? `Moved from: ${row.entry.movedFrom} -> ${row.entry.relativePath}`
-                            : row.entry.relativePath
+                            : `${row.entry.relativePath} (Right-click for actions)`
                         }
                         className={`truncate ${
                           row.entry.status === "identical"
@@ -271,6 +381,15 @@ export function DiffTreeView({
                           <AlertTriangle className="h-3.5 w-3.5" />
                         </span>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => onPreviewFile(row.entry.relativePath)}
+                        title="Quick Diff / Preview"
+                        className="ml-auto hidden shrink-0 rounded p-0.5 text-neutral-500 hover:bg-neutral-800 hover:text-sky-300 group-hover:inline-flex"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
                     </div>
 
                     <div>
@@ -300,6 +419,96 @@ export function DiffTreeView({
           })}
         </div>
       </div>
+
+      {/* Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className="fixed z-50 w-56 rounded-lg border border-neutral-700 bg-[#181818] py-1 text-xs shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.kind === "file" && (
+            <button
+              type="button"
+              onClick={() => {
+                onPreviewFile(contextMenu.relativePath);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+            >
+              <Eye className="h-3.5 w-3.5 text-sky-400" />
+              Quick Diff / Preview
+            </button>
+          )}
+          {contextMenu.hasSource && (
+            <button
+              type="button"
+              onClick={() => {
+                onRevealPath("source", contextMenu.relativePath);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-neutral-400" />
+              Open Source in File Manager
+            </button>
+          )}
+          {contextMenu.hasDest && (
+            <button
+              type="button"
+              onClick={() => {
+                onRevealPath("dest", contextMenu.relativePath);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-neutral-400" />
+              Open Dest in File Manager
+            </button>
+          )}
+          <div className="my-1 border-t border-neutral-800" />
+          <button
+            type="button"
+            onClick={() => {
+              const pat =
+                contextMenu.kind === "folder"
+                  ? `${contextMenu.relativePath}/`
+                  : contextMenu.relativePath;
+              onAddIgnorePattern(pat);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-200 hover:bg-neutral-800"
+          >
+            <EyeOff className="h-3.5 w-3.5 text-amber-400" />
+            Add &ldquo;{contextMenu.fileName}&rdquo; to Ignore Rules
+          </button>
+          {contextMenu.kind === "file" && extOf(contextMenu.fileName) && (
+            <button
+              type="button"
+              onClick={() => {
+                const extPat = extOf(contextMenu.fileName);
+                if (extPat) onAddIgnorePattern(extPat);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-200 hover:bg-neutral-800"
+            >
+              <EyeOff className="h-3.5 w-3.5 text-amber-400" />
+              Ignore All {extOf(contextMenu.fileName)} Files
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(contextMenu.relativePath);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-neutral-300 hover:bg-neutral-800"
+          >
+            <Copy className="h-3.5 w-3.5 text-neutral-400" />
+            Copy Relative Path
+          </button>
+        </div>
+      )}
     </div>
   );
 }

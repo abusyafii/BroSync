@@ -4,20 +4,32 @@ import {
   ArchiveRestore,
   Cpu,
   Filter,
+  FolderPlus,
   Gauge,
+  Link2,
   Lock,
+  Monitor,
+  Moon,
   MoveRight,
+  Power,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Trash2,
   Unlock,
   X,
   Zap,
 } from "lucide-react";
 import { BroSyncLogo } from "./BroSyncLogo";
-import { decryptVaultPath, pickFolder } from "../lib/tauri";
-import type { CompareMethod, SyncMode } from "../types/brosync";
+import {
+  decryptVaultPath,
+  getAutostartEnabled,
+  getIgnorePresets,
+  pickFolder,
+  setAutostartEnabled,
+} from "../lib/tauri";
+import type { CompareMethod, IgnorePreset, SymlinkPolicy, SyncMode } from "../types/brosync";
 
 interface SettingsModalProps {
   open: boolean;
@@ -32,6 +44,11 @@ interface SettingsModalProps {
   archiveMaxGb: number;
   throttleMbPerSec: number;
   parallelWorkers: number;
+  closeToTray: boolean;
+  preventSleep: boolean;
+  respectIgnoreFiles: boolean;
+  syncEmptyDirs: boolean;
+  symlinkPolicy: SymlinkPolicy;
   encryptPassphrase: string;
   logsPath: string;
   defaultIgnorePatterns: string[];
@@ -46,6 +63,11 @@ interface SettingsModalProps {
   onArchiveRetentionChange: (maxVersions: number, maxAgeDays: number, maxGb: number) => void;
   onThrottleChange: (mbPerSec: number) => void;
   onParallelWorkersChange: (workers: number) => void;
+  onCloseToTrayChange: (v: boolean) => void;
+  onPreventSleepChange: (v: boolean) => void;
+  onRespectIgnoreFilesChange: (v: boolean) => void;
+  onSyncEmptyDirsChange: (v: boolean) => void;
+  onSymlinkPolicyChange: (policy: SymlinkPolicy) => void;
   onEncryptPassphraseChange: (passphrase: string) => void;
   onCustomIgnoreChange: (patterns: string[]) => void;
   onClose: () => void;
@@ -90,6 +112,11 @@ export function SettingsModal({
   archiveMaxGb,
   throttleMbPerSec,
   parallelWorkers,
+  closeToTray,
+  preventSleep,
+  respectIgnoreFiles,
+  syncEmptyDirs,
+  symlinkPolicy,
   encryptPassphrase,
   logsPath,
   defaultIgnorePatterns,
@@ -104,6 +131,11 @@ export function SettingsModal({
   onArchiveRetentionChange,
   onThrottleChange,
   onParallelWorkersChange,
+  onCloseToTrayChange,
+  onPreventSleepChange,
+  onRespectIgnoreFilesChange,
+  onSyncEmptyDirsChange,
+  onSymlinkPolicyChange,
   onEncryptPassphraseChange,
   onCustomIgnoreChange,
   onClose,
@@ -119,8 +151,15 @@ export function SettingsModal({
   const [draftMaxGb, setDraftMaxGb] = useState(archiveMaxGb);
   const [draftThrottle, setDraftThrottle] = useState(throttleMbPerSec);
   const [draftWorkers, setDraftWorkers] = useState(parallelWorkers);
+  const [draftCloseToTray, setDraftCloseToTray] = useState(closeToTray);
+  const [draftPreventSleep, setDraftPreventSleep] = useState(preventSleep);
+  const [draftAutostart, setDraftAutostart] = useState(false);
+  const [draftRespectIgnore, setDraftRespectIgnore] = useState(respectIgnoreFiles);
+  const [draftEmptyDirs, setDraftEmptyDirs] = useState(syncEmptyDirs);
+  const [draftSymlinks, setDraftSymlinks] = useState<SymlinkPolicy>(symlinkPolicy);
   const [draftPassphrase, setDraftPassphrase] = useState(encryptPassphrase);
   const [draftIgnore, setDraftIgnore] = useState(customIgnorePatterns.join("\n"));
+  const [presets, setPresets] = useState<IgnorePreset[]>([]);
   const [decryptFeedback, setDecryptFeedback] = useState<{
     type: "success" | "error";
     text: string;
@@ -140,9 +179,16 @@ export function SettingsModal({
       setDraftMaxGb(archiveMaxGb);
       setDraftThrottle(throttleMbPerSec);
       setDraftWorkers(parallelWorkers);
+      setDraftCloseToTray(closeToTray);
+      setDraftPreventSleep(preventSleep);
+      setDraftRespectIgnore(respectIgnoreFiles);
+      setDraftEmptyDirs(syncEmptyDirs);
+      setDraftSymlinks(symlinkPolicy);
       setDraftPassphrase(encryptPassphrase);
       setDraftIgnore(customIgnorePatterns.join("\n"));
       setDecryptFeedback(null);
+      void getAutostartEnabled().then(setDraftAutostart);
+      void getIgnorePresets().then(setPresets);
     }
   }, [
     open,
@@ -157,11 +203,25 @@ export function SettingsModal({
     archiveMaxGb,
     throttleMbPerSec,
     parallelWorkers,
+    closeToTray,
+    preventSleep,
+    respectIgnoreFiles,
+    syncEmptyDirs,
+    symlinkPolicy,
     encryptPassphrase,
     customIgnorePatterns,
   ]);
 
   if (!open) return null;
+
+  const applyIgnorePreset = (preset: IgnorePreset) => {
+    const existing = draftIgnore
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const merged = Array.from(new Set([...existing, ...preset.patterns]));
+    setDraftIgnore(merged.join("\n"));
+  };
 
   const handleSaveAndClose = () => {
     if (draftSyncMode !== syncMode) onSyncModeChange(draftSyncMode);
@@ -179,7 +239,14 @@ export function SettingsModal({
     }
     if (draftThrottle !== throttleMbPerSec) onThrottleChange(draftThrottle);
     if (draftWorkers !== parallelWorkers) onParallelWorkersChange(draftWorkers);
+    if (draftCloseToTray !== closeToTray) onCloseToTrayChange(draftCloseToTray);
+    if (draftPreventSleep !== preventSleep) onPreventSleepChange(draftPreventSleep);
+    if (draftRespectIgnore !== respectIgnoreFiles) onRespectIgnoreFilesChange(draftRespectIgnore);
+    if (draftEmptyDirs !== syncEmptyDirs) onSyncEmptyDirsChange(draftEmptyDirs);
+    if (draftSymlinks !== symlinkPolicy) onSymlinkPolicyChange(draftSymlinks);
     if (draftPassphrase !== encryptPassphrase) onEncryptPassphraseChange(draftPassphrase);
+
+    void setAutostartEnabled(draftAutostart);
 
     const parsed = draftIgnore
       .split("\n")
@@ -261,20 +328,82 @@ export function SettingsModal({
                         : "border-neutral-800 bg-[#101010] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900"
                     }`}
                   >
-                    <Icon
-                      className={`h-4 w-4 ${active ? "text-white" : "text-neutral-400"}`}
-                    />
+                    <Icon className={`h-4 w-4 ${active ? "text-white" : "text-neutral-400"}`} />
                     <span className="font-semibold">{opt.title}</span>
-                    <span className="text-[11px] leading-snug text-neutral-400">
-                      {opt.desc}
-                    </span>
+                    <span className="text-[11px] leading-snug text-neutral-400">{opt.desc}</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Section 2: Sync Mode & Mirror Safety */}
+          {/* Section 2: Background, Tray & Power (v1.1) */}
+          <div>
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+              <Monitor className="h-3.5 w-3.5" />
+              <span>Background, System Tray &amp; Power</span>
+            </div>
+            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={draftCloseToTray}
+                  onChange={(e) => setDraftCloseToTray(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
+                />
+                <div>
+                  <div className="flex items-center gap-1.5 font-medium text-neutral-100">
+                    <Monitor className="h-3.5 w-3.5 text-sky-400" />
+                    Minimize to System Tray on close
+                  </div>
+                  <div className="text-[11px] text-neutral-400">
+                    Keeps BroSync running quietly in the background for USB hotplug alerts and
+                    scheduled backups.
+                  </div>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-neutral-800/80 pt-2.5">
+                <input
+                  type="checkbox"
+                  checked={draftAutostart}
+                  onChange={(e) => setDraftAutostart(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
+                />
+                <div>
+                  <div className="flex items-center gap-1.5 font-medium text-neutral-100">
+                    <Power className="h-3.5 w-3.5 text-emerald-400" />
+                    Launch BroSync automatically on login
+                  </div>
+                  <div className="text-[11px] text-neutral-400">
+                    Creates an OS startup entry (XDG autostart on Linux) so drive monitoring starts
+                    with your session.
+                  </div>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-neutral-800/80 pt-2.5">
+                <input
+                  type="checkbox"
+                  checked={draftPreventSleep}
+                  onChange={(e) => setDraftPreventSleep(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
+                />
+                <div>
+                  <div className="flex items-center gap-1.5 font-medium text-neutral-100">
+                    <Moon className="h-3.5 w-3.5 text-amber-400" />
+                    Prevent system sleep during active scans &amp; backups (Recommended)
+                  </div>
+                  <div className="text-[11px] text-neutral-400">
+                    Holds an OS sleep inhibitor (<code className="text-neutral-300">systemd-inhibit</code>{" "}
+                    / <code className="text-neutral-300">caffeinate</code>) until transfers complete.
+                  </div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          {/* Section 3: Sync Mode & Safety */}
           <div>
             <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               Sync Mode &amp; Safety
@@ -331,8 +460,8 @@ export function SettingsModal({
                     Move deleted files to Linux Trash in Mirror mode (Recommended)
                   </div>
                   <div className="text-[11px] text-neutral-400">
-                    Keeps removed Destination-Only files recoverable. If Trash fails on a drive,
-                    BroSync will never silently permanently delete them.
+                    Keeps removed Destination-Only files recoverable. Never silently permanently
+                    deletes if Trash fails.
                   </div>
                 </div>
               </label>
@@ -351,8 +480,8 @@ export function SettingsModal({
                     Verify copied files with BLAKE3 read-back
                   </div>
                   <div className="text-[11px] text-neutral-400">
-                    Re-reads each copied file from the destination drive after flush and compares
-                    BLAKE3 checksums to catch faulty USB cables or dying flash storage.
+                    Re-reads each copied file from the destination drive after flush to catch
+                    faulty cables or dying flash storage.
                   </div>
                 </div>
               </label>
@@ -372,8 +501,7 @@ export function SettingsModal({
                   </div>
                   <div className="text-[11px] text-neutral-400">
                     Detects reorganized folders/files via two-stage BLAKE3 fingerprinting and uses
-                    instant <code className="text-neutral-300">fs::rename</code> on the drive
-                    instead of re-copying gigabytes.
+                    instant <code className="text-neutral-300">fs::rename</code>.
                   </div>
                 </div>
               </label>
@@ -395,7 +523,7 @@ export function SettingsModal({
                     <div className="text-[11px] text-neutral-400">
                       Moves previous versions into{" "}
                       <code className="text-neutral-300">BroSync Archive/&lt;timestamp&gt;/</code>{" "}
-                      before overwriting or deleting so you can restore anytime.
+                      before overwriting or deleting.
                     </div>
                   </div>
                 </label>
@@ -409,7 +537,9 @@ export function SettingsModal({
                         min={1}
                         max={100}
                         value={draftMaxVersions}
-                        onChange={(e) => setDraftMaxVersions(Math.max(1, Number(e.target.value) || 5))}
+                        onChange={(e) =>
+                          setDraftMaxVersions(Math.max(1, Number(e.target.value) || 5))
+                        }
                         className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
@@ -420,7 +550,9 @@ export function SettingsModal({
                         min={1}
                         max={3650}
                         value={draftMaxAgeDays}
-                        onChange={(e) => setDraftMaxAgeDays(Math.max(1, Number(e.target.value) || 30))}
+                        onChange={(e) =>
+                          setDraftMaxAgeDays(Math.max(1, Number(e.target.value) || 30))
+                        }
                         className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
@@ -438,10 +570,49 @@ export function SettingsModal({
                   </div>
                 )}
               </div>
+
+              {/* Empty Dirs & Symlink Policy (v1.3) */}
+              <div className="grid grid-cols-2 gap-3 border-t border-neutral-800/80 pt-2.5">
+                <label className="flex cursor-pointer items-start gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draftEmptyDirs}
+                    disabled={disabled}
+                    onChange={(e) => setDraftEmptyDirs(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-neutral-600 bg-neutral-900 accent-neutral-200"
+                  />
+                  <div>
+                    <div className="flex items-center gap-1 font-medium text-neutral-100">
+                      <FolderPlus className="h-3.5 w-3.5 text-neutral-300" />
+                      Sync Empty Directories
+                    </div>
+                    <div className="text-[10px] text-neutral-400">
+                      Recreates empty source folders on destination.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center gap-1 font-medium text-neutral-200">
+                    <Link2 className="h-3.5 w-3.5 text-neutral-400" />
+                    Symbolic Links Policy
+                  </span>
+                  <select
+                    disabled={disabled}
+                    value={draftSymlinks}
+                    onChange={(e) => setDraftSymlinks(e.target.value as SymlinkPolicy)}
+                    className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-2 pr-7 text-[11px] text-neutral-100"
+                  >
+                    <option value="skip">Skip Symlinks (Safe Default)</option>
+                    <option value="follow">Follow &amp; Copy Target</option>
+                    <option value="preserve">Preserve Symlink (POSIX)</option>
+                  </select>
+                </label>
+              </div>
             </div>
           </div>
 
-          {/* Section 3: Performance & I/O Controls */}
+          {/* Section 4: Performance & I/O Controls */}
           <div>
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               <Gauge className="h-3.5 w-3.5" />
@@ -486,7 +657,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Section 4: Zero-Knowledge Vault Encryption */}
+          {/* Section 5: Zero-Knowledge Vault Encryption */}
           <div>
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               <Lock className="h-3.5 w-3.5 text-violet-400" />
@@ -494,10 +665,10 @@ export function SettingsModal({
             </div>
             <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
               <p className="text-[11px] text-neutral-400">
-                Leave empty for normal unencrypted backups. Enter a session passphrase to encrypt
-                copied files as <code className="text-neutral-300">*.brosync.enc</code> (kept in
-                memory only, never saved to disk; decryptable via GUI or{" "}
-                <code className="text-neutral-300">brosync-cli decrypt</code>).
+                Leave empty for unencrypted backups. Enter a passphrase to encrypt files as{" "}
+                <code className="text-neutral-300">*.brosync.enc</code> with automatic{" "}
+                <code className="text-neutral-300">.brosync.vault.check</code> passphrase canary
+                verification so mismatched keys are rejected before copying.
               </p>
               <div className="flex items-center gap-2">
                 <input
@@ -530,14 +701,52 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Section 5: Ignore Rules */}
+          {/* Section 6: Ignore Rules & Presets */}
           <div>
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               <Filter className="h-3.5 w-3.5" />
-              <span>Ignore Rules (Glob Patterns)</span>
+              <span>Ignore Rules &amp; Presets</span>
             </div>
             <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
-              <div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-neutral-200">
+                <input
+                  type="checkbox"
+                  checked={draftRespectIgnore}
+                  disabled={disabled}
+                  onChange={(e) => setDraftRespectIgnore(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-neutral-200"
+                />
+                <span>
+                  Automatically respect{" "}
+                  <code className="text-neutral-300">.brosyncignore</code> &amp;{" "}
+                  <code className="text-neutral-300">.gitignore</code> files inside scanned folders
+                </span>
+              </label>
+
+              {presets.length > 0 && (
+                <div className="border-t border-neutral-800/80 pt-2">
+                  <div className="mb-1.5 flex items-center gap-1 text-[11px] text-neutral-400">
+                    <Sparkles className="h-3 w-3 text-amber-400" />
+                    Quick-add presets:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {presets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => applyIgnorePreset(preset)}
+                        title={preset.patterns.join(", ")}
+                        className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] font-medium text-neutral-200 hover:border-neutral-500 hover:bg-neutral-800 disabled:opacity-40"
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="border-t border-neutral-800/80 pt-2">
                 <div className="mb-1.5 text-[11px] text-neutral-400">
                   Built-in defaults (always active):
                 </div>
@@ -571,7 +780,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Section 4: About & Diagnostic Logs */}
+          {/* Section 7: About & Diagnostic Logs */}
           <div className="space-y-2 rounded-lg border border-neutral-800 bg-[#101010] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -579,7 +788,7 @@ export function SettingsModal({
                 <div className="font-semibold text-neutral-100">BroSync</div>
               </div>
               <span className="rounded border border-neutral-800 bg-[#181818] px-2 py-0.5 font-mono text-[10px] text-neutral-300">
-                v1.0.0
+                v1.3.0
               </span>
             </div>
             <div className="truncate border-t border-neutral-800/80 pt-2 font-mono text-[10px] text-neutral-500">

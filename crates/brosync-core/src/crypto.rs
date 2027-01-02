@@ -14,6 +14,8 @@ use walkdir::WalkDir;
 use crate::models::CoreError;
 
 pub const ENCRYPTED_EXT: &str = ".brosync.enc";
+pub const VAULT_CANARY_FILENAME: &str = ".brosync.vault.check";
+const VAULT_CANARY_PAYLOAD: &[u8] = b"BROSYNC_VAULT_OK_V1";
 const MAGIC: &[u8; 8] = b"BSENC1\0\0";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
@@ -388,6 +390,101 @@ pub fn decrypt_path(
     }
 
     Ok(count)
+}
+
+/// Verify an existing vault's passphrase using `.brosync.vault.check` (or an existing `.brosync.enc` file),
+/// or create `.brosync.vault.check` if this is a brand-new encrypted vault.
+/// Prevents accidentally mixing two different passphrases in the same destination vault.
+pub fn ensure_or_verify_vault_canary(vault_root: &Path, passphrase: &str) -> Result<bool, CoreError> {
+    if passphrase.is_empty() {
+        return Err(CoreError::Other("Vault passphrase cannot be empty".to_string()));
+    }
+    let canary_path = vault_root.join(VAULT_CANARY_FILENAME);
+
+    if canary_path.is_file() {
+        let verified = verify_encrypted_file_passphrase(&canary_path, passphrase)?;
+        if !verified {
+            return Err(CoreError::Other(
+                "Vault passphrase mismatch: destination vault was encrypted with a different passphrase"
+                    .to_string(),
+            ));
+        }
+        return Ok(true);
+    }
+
+    // No canary yet: check if there is already an existing `.brosync.enc` file in the vault
+    for entry in WalkDir::new(vault_root)
+        .max_depth(4)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        if name.ends_with(ENCRYPTED_EXT) {
+            if !verify_encrypted_file_passphrase(entry.path(), passphrase)? {
+                return Err(CoreError::Other(
+                    "Vault passphrase mismatch: existing encrypted files in destination use a different passphrase"
+                        .to_string(),
+                ));
+            }
+            break;
+        }
+    }
+
+    // Write canary atomically
+    let tmp_plain = vault_root.join(".brosync.canary.plain.tmp");
+    let cancel = AtomicBool::new(false);
+    let res = (|| -> Result<(), CoreError> {
+        fs::write(&tmp_plain, VAULT_CANARY_PAYLOAD)?;
+        encrypt_file_atomic(&tmp_plain, &canary_path, passphrase, &cancel, &mut |_| {})?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&tmp_plain);
+    res?;
+    Ok(true)
+}
+
+/// Verify that `passphrase` can decrypt at least the first authenticated chunk of `enc_path`.
+pub fn verify_encrypted_file_passphrase(enc_path: &Path, passphrase: &str) -> Result<bool, CoreError> {
+    let mut reader = File::open(enc_path)?;
+    let mut hdr_buf = [0u8; HEADER_LEN];
+    if reader.read_exact(&mut hdr_buf).is_err() {
+        return Ok(false);
+    }
+    let Ok(header) = decode_header(&hdr_buf) else {
+        return Ok(false);
+    };
+    let key_bytes = derive_key(passphrase, &header.salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+
+    let mut len_buf = [0u8; 4];
+    if reader.read_exact(&mut len_buf).is_err() {
+        return Ok(false);
+    }
+    let raw_len = u32::from_le_bytes(len_buf);
+    let is_final = (raw_len & 0x8000_0000) != 0;
+    let ct_len = (raw_len & 0x7FFF_FFFF) as usize;
+    if ct_len < TAG_LEN || ct_len > (header.chunk_size as usize) + TAG_LEN + 64 {
+        return Ok(false);
+    }
+    let mut ciphertext = vec![0u8; ct_len];
+    if reader.read_exact(&mut ciphertext).is_err() {
+        return Ok(false);
+    }
+    let nonce_bytes = chunk_nonce(&header.base_nonce, 0);
+    let aad = chunk_aad(0, is_final);
+    Ok(cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &ciphertext,
+                aad: &aad,
+            },
+        )
+        .is_ok())
 }
 
 #[cfg(test)]

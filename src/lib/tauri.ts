@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ArchivedVersion,
@@ -9,11 +10,16 @@ import type {
   CrossDriveDuplicateGroup,
   DiskSpace,
   DriveInfo,
+  DriveScrubReport,
+  EjectResult,
+  FilePreviewResult,
   HotplugProfileNotification,
+  IgnorePreset,
   ResolvedProfile,
   ScanProgressEvent,
   ScanRequest,
   ScanResult,
+  ScrubProgressEvent,
   SyncHistoryEntry,
   SyncProgressEvent,
   SyncReport,
@@ -57,6 +63,10 @@ export async function getDiskSpace(path: string): Promise<DiskSpace> {
   return invoke<DiskSpace>("get_disk_space", { path });
 }
 
+export async function safeEjectDrive(mountPoint: string): Promise<EjectResult> {
+  return invoke<EjectResult>("safe_eject_drive", { mountPoint });
+}
+
 export async function getDefaultIgnorePatterns(): Promise<string[]> {
   if (!isTauriRuntime()) {
     return [
@@ -69,15 +79,39 @@ export async function getDefaultIgnorePatterns(): Promise<string[]> {
       ".brosync.*.tmp",
       ".brosync.*.part",
       ".brosync.*.resume.json",
+      ".brosync.vault.check",
       "BroSync Archive",
     ];
   }
   return invoke<string[]>("get_default_ignore_patterns");
 }
 
+export async function getIgnorePresets(): Promise<IgnorePreset[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<IgnorePreset[]>("get_ignore_presets");
+}
+
 export async function getLogsPath(): Promise<string> {
   if (!isTauriRuntime()) return "~/.local/share/brosync/logs/brosync.log";
   return invoke<string>("get_logs_path");
+}
+
+export async function setAppRuntimePrefs(
+  closeToTray: boolean,
+  preventSleep: boolean,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_app_runtime_prefs", { closeToTray, preventSleep });
+}
+
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("get_autostart_enabled");
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("set_autostart_enabled", { enabled });
 }
 
 export async function scanAndDiff(
@@ -104,9 +138,36 @@ export async function executeSync(
   });
 }
 
+export async function pauseOperation(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pause_operation");
+}
+
+export async function resumeOperation(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("resume_operation");
+}
+
 export async function cancelOperation(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("cancel_operation");
+}
+
+export async function revealInFileManager(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("reveal_in_file_manager", { path });
+}
+
+export async function previewDiffFile(
+  sourceRoot: string,
+  destRoot: string,
+  relativePath: string,
+): Promise<FilePreviewResult> {
+  return invoke<FilePreviewResult>("preview_diff_file", {
+    sourceRoot,
+    destRoot,
+    relativePath,
+  });
 }
 
 // Phase 2: Profiles & History
@@ -163,7 +224,25 @@ export async function onProfileDriveConnected(
   });
 }
 
-// Phase 3: Archive Versioning & Offline Drive Catalog
+export async function onAutoSyncFinished(handler: (profileId: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("brosync://auto-sync-finished", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onNativeFileDrop(
+  handler: (paths: string[], position: { x: number; y: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return getCurrentWebview().onDragDropEvent((event) => {
+    if (event.payload.type === "drop" && event.payload.paths.length > 0) {
+      handler(event.payload.paths, event.payload.position);
+    }
+  });
+}
+
+// Phase 3: Archive Versioning, Offline Drive Catalog & Bit-Rot Audit
 export async function listArchivedVersions(destination: string): Promise<ArchivedVersion[]> {
   if (!isTauriRuntime() || !destination.trim()) return [];
   return invoke<ArchivedVersion[]>("list_archived_versions", { destination });
@@ -190,6 +269,24 @@ export async function indexDriveNow(mountPoint: string): Promise<number> {
   return invoke<number>("index_drive_now", { mountPoint });
 }
 
+export async function verifyDriveIntegrity(
+  driveUuid: string,
+  driveLabel: string,
+  mountPoint: string,
+  seedMissingHashes: boolean,
+  onProgress: (evt: ScrubProgressEvent) => void,
+): Promise<DriveScrubReport> {
+  const channel = new Channel<ScrubProgressEvent>();
+  channel.onmessage = onProgress;
+  return invoke<DriveScrubReport>("verify_drive_integrity", {
+    driveUuid,
+    driveLabel,
+    mountPoint,
+    seedMissingHashes,
+    onProgress: channel,
+  });
+}
+
 export async function searchCatalog(
   query: string,
   driveUuid?: string | null,
@@ -214,7 +311,7 @@ export async function removeCatalogDrive(driveUuid: string): Promise<boolean> {
   return invoke<boolean>("remove_catalog_drive", { driveUuid });
 }
 
-// Phase 4: Zero-Knowledge Vault Decryption
+// Phase 4 & v1.3: Vault Decryption & OS Keyring
 export async function decryptVaultPath(
   inputPath: string,
   outputDir: string,
@@ -225,4 +322,26 @@ export async function decryptVaultPath(
     outputDir,
     passphrase,
   });
+}
+
+export async function isKeyringAvailable(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("is_keyring_available");
+}
+
+export async function storeProfilePassphrase(
+  profileId: string,
+  passphrase: string,
+): Promise<void> {
+  await invoke("store_profile_passphrase", { profileId, passphrase });
+}
+
+export async function getProfilePassphrase(profileId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("get_profile_passphrase", { profileId });
+}
+
+export async function deleteProfilePassphrase(profileId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("delete_profile_passphrase", { profileId });
 }

@@ -1,8 +1,9 @@
+use std::fs;
 use std::path::Path;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
-use crate::models::CoreError;
+use crate::models::{CoreError, IgnorePreset};
 
 pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
     ".git",
@@ -14,8 +15,85 @@ pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
     ".brosync.*.tmp",
     ".brosync.*.part",
     ".brosync.*.resume.json",
+    ".brosync.vault.check",
     "BroSync Archive",
 ];
+
+pub fn built_in_ignore_presets() -> Vec<IgnorePreset> {
+    vec![
+        IgnorePreset {
+            id: "developer".to_string(),
+            label: "Developer / Build Artifacts".to_string(),
+            description: "Rust, JS/TS, Python, and build output caches".to_string(),
+            patterns: vec![
+                "target".to_string(),
+                "dist".to_string(),
+                "build".to_string(),
+                ".next".to_string(),
+                ".nuxt".to_string(),
+                ".venv".to_string(),
+                "__pycache__".to_string(),
+                "*.pyc".to_string(),
+                ".cache".to_string(),
+            ],
+        },
+        IgnorePreset {
+            id: "os-junk".to_string(),
+            label: "OS & Editor Junk".to_string(),
+            description: "Swap files, macOS Spotlight, and Windows desktop.ini".to_string(),
+            patterns: vec![
+                "*.swp".to_string(),
+                "*~".to_string(),
+                "desktop.ini".to_string(),
+                ".Spotlight-V100".to_string(),
+                ".fseventsd".to_string(),
+                "*.tmp".to_string(),
+            ],
+        },
+        IgnorePreset {
+            id: "media-cache".to_string(),
+            label: "Temp & Media Cache".to_string(),
+            description: "Temporary backups, thumbnails, and preview caches".to_string(),
+            patterns: vec![
+                "*.bak".to_string(),
+                "*.log".to_string(),
+                "Cache".to_string(),
+                "Thumbnails".to_string(),
+                ".thumbnails".to_string(),
+            ],
+        },
+    ]
+}
+
+/// Parse ignore patterns from `.brosyncignore` and `.gitignore` inside `dir`, scoped by `rel_prefix`.
+pub fn load_ignore_file_patterns(dir: &Path, rel_prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for file_name in [".brosyncignore", ".gitignore"] {
+        let p = dir.join(file_name);
+        let Ok(contents) = fs::read_to_string(&p) else {
+            continue;
+        };
+        for raw_line in contents.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            let cleaned = trimmed.trim_start_matches('/').trim_end_matches('/');
+            if cleaned.is_empty() {
+                continue;
+            }
+            if rel_prefix.is_empty() {
+                out.push(cleaned.to_string());
+            } else {
+                out.push(format!("{rel_prefix}/{cleaned}"));
+                if !cleaned.contains('/') {
+                    out.push(format!("{rel_prefix}/**/{cleaned}"));
+                }
+            }
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct IgnoreMatcher {

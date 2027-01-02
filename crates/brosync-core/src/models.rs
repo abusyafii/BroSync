@@ -61,6 +61,24 @@ pub enum CompareMethod {
 pub enum DeviceKind {
     ExternalDrive,
     AndroidMtp,
+    NetworkShare,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SymlinkPolicy {
+    #[default]
+    Skip,
+    Follow,
+    Preserve,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleAction {
+    #[default]
+    RemindOnly,
+    AutoRunSafeCopy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +99,7 @@ pub enum SyncStage {
     Verifying,
     Archiving,
     Flushing,
+    Paused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +185,12 @@ pub struct ScanRequest {
     pub detect_moves: bool,
     #[serde(default)]
     pub encrypted_mode: bool,
+    #[serde(default)]
+    pub respect_ignore_files: bool,
+    #[serde(default)]
+    pub sync_empty_dirs: bool,
+    #[serde(default)]
+    pub symlink_policy: SymlinkPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +212,10 @@ pub struct ScanResult {
     pub dest_total_bytes: u64,
     pub source_is_mtp: bool,
     pub dest_is_mtp: bool,
+    #[serde(default)]
+    pub dest_is_network: bool,
+    #[serde(default)]
+    pub empty_dirs_to_create: Vec<String>,
     pub warnings: Vec<ScanWarning>,
 }
 
@@ -245,6 +274,16 @@ pub struct SyncRequest {
     pub profile_name: Option<String>,
     #[serde(default)]
     pub compare_method: Option<CompareMethod>,
+    #[serde(default)]
+    pub sync_empty_dirs: bool,
+    #[serde(default)]
+    pub empty_dirs: Vec<String>,
+    #[serde(default)]
+    pub symlink_policy: SymlinkPolicy,
+    #[serde(default)]
+    pub pre_sync_hook: Option<String>,
+    #[serde(default)]
+    pub post_sync_hook: Option<String>,
     pub actions: Vec<SyncActionItem>,
 }
 
@@ -307,6 +346,8 @@ pub struct SyncReport {
     pub resumed_count: usize,
     #[serde(default)]
     pub verified_count: usize,
+    #[serde(default)]
+    pub empty_dirs_created: usize,
     pub bytes_transferred: u64,
     pub duration_ms: u64,
     pub cancelled: bool,
@@ -371,6 +412,20 @@ pub struct BackupProfile {
     pub max_bytes_per_sec: Option<u64>,
     #[serde(default)]
     pub auto_sync_interval_hours: Option<u32>,
+    #[serde(default)]
+    pub schedule_action: ScheduleAction,
+    #[serde(default)]
+    pub respect_ignore_files: bool,
+    #[serde(default)]
+    pub sync_empty_dirs: bool,
+    #[serde(default)]
+    pub symlink_policy: SymlinkPolicy,
+    #[serde(default)]
+    pub use_keyring: bool,
+    #[serde(default)]
+    pub pre_sync_hook: Option<String>,
+    #[serde(default)]
+    pub post_sync_hook: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,4 +514,95 @@ pub struct CrossDriveDuplicateGroup {
     pub file_name: String,
     pub size_bytes: u64,
     pub locations: Vec<CatalogSearchHit>,
+}
+
+// ============================================================
+// Post-v1.0: Eject, Ignore Presets, Bit-Rot Audit & Preview
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EjectResult {
+    pub unmounted: bool,
+    pub powered_off: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnorePreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScrubStatus {
+    Ok,
+    Corrupted,
+    Modified,
+    Missing,
+    Unreadable,
+    Unhashed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubIssue {
+    pub relative_path: String,
+    pub status: ScrubStatus,
+    pub expected_hash: Option<String>,
+    pub actual_hash: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubProgressEvent {
+    pub checked_files: usize,
+    pub total_files: usize,
+    pub current_file: String,
+    pub corrupted_so_far: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveScrubReport {
+    pub drive_uuid: String,
+    pub drive_label: String,
+    pub total_entries: usize,
+    pub verified_ok: usize,
+    pub corrupted_count: usize,
+    pub modified_count: usize,
+    pub missing_count: usize,
+    pub unhashed_count: usize,
+    pub newly_hashed_count: usize,
+    pub unreadable_count: usize,
+    pub bytes_verified: u64,
+    pub duration_ms: u64,
+    pub cancelled: bool,
+    pub issues: Vec<ScrubIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffPreviewLine {
+    pub kind: String, // "same" | "added" | "removed"
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreviewResult {
+    pub kind: String, // "text" | "image" | "binary"
+    pub src_size: Option<u64>,
+    pub dst_size: Option<u64>,
+    pub src_mtime: Option<i64>,
+    pub dst_mtime: Option<i64>,
+    pub diff_lines: Vec<DiffPreviewLine>,
+    pub src_image_data_url: Option<String>,
+    pub dst_image_data_url: Option<String>,
+    pub note: Option<String>,
 }

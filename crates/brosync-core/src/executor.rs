@@ -3,23 +3,144 @@ use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use filetime::{set_file_mtime, FileTime};
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{encrypt_file_atomic, encrypted_dest_path, ENCRYPTED_EXT};
+use crate::crypto::{
+    encrypt_file_atomic, encrypted_dest_path, ensure_or_verify_vault_canary, ENCRYPTED_EXT,
+};
 use crate::differ::{compute_blake3_file, validate_source_dest_paths};
 use crate::drives::{
-    get_disk_space, is_mtp_path, list_mounted_drives, split_path_into_drive_and_relative,
+    get_disk_space, is_mtp_path, is_network_path, list_mounted_drives,
+    split_path_into_drive_and_relative,
 };
 use crate::models::{
-    ActionLogItem, ActionLogOutcome, CoreError, FailedItem, SyncActionItem, SyncActionKind,
-    SyncMode, SyncProgressEvent, SyncReport, SyncRequest, SyncStage,
+    ActionLogItem, ActionLogOutcome, CoreError, FailedItem, SymlinkPolicy, SyncActionItem,
+    SyncActionKind, SyncMode, SyncProgressEvent, SyncReport, SyncRequest, SyncStage,
 };
 use crate::versioning::{archive_existing_file, current_snapshot_id, prune_archive};
+
+/// Thread-safe Pause/Resume gate for active sync operations.
+#[derive(Default)]
+pub struct PauseController {
+    paused: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl PauseController {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn pause(&self) {
+        if let Ok(mut g) = self.paused.lock() {
+            *g = true;
+        }
+    }
+
+    pub fn resume(&self) {
+        if let Ok(mut g) = self.paused.lock() {
+            *g = false;
+            self.condvar.notify_all();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.lock().map(|g| *g).unwrap_or(false)
+    }
+
+    /// Blocks while paused; wakes immediately on resume or cancellation.
+    /// Returns `Ok(duration_paused)` or `Err(CoreError::Cancelled)` if cancelled while paused.
+    pub fn wait_if_paused(&self, cancel_flag: &AtomicBool) -> Result<Duration, CoreError> {
+        let mut guard = self.paused.lock().unwrap();
+        if !*guard {
+            return Ok(Duration::ZERO);
+        }
+        let began = Instant::now();
+        while *guard {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err(CoreError::Cancelled);
+            }
+            let (next_g, _) = self
+                .condvar
+                .wait_timeout(guard, Duration::from_millis(80))
+                .unwrap();
+            guard = next_g;
+        }
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err(CoreError::Cancelled);
+        }
+        Ok(began.elapsed())
+    }
+}
+
+fn run_sync_hook(
+    cmd_str: &str,
+    hook_label: &str,
+    src_root: &Path,
+    dst_root: &Path,
+    mode: SyncMode,
+) -> Result<(), CoreError> {
+    let trimmed = cmd_str.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mode_str = match mode {
+        SyncMode::SafeCopy => "safeCopy",
+        SyncMode::Mirror => "mirror",
+    };
+
+    #[cfg(unix)]
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(trimmed)
+        .env("BROSYNC_SOURCE", src_root)
+        .env("BROSYNC_DEST", dst_root)
+        .env("BROSYNC_MODE", mode_str)
+        .output()?;
+
+    #[cfg(windows)]
+    let out = Command::new("cmd")
+        .args(["/C", trimmed])
+        .env("BROSYNC_SOURCE", src_root)
+        .env("BROSYNC_DEST", dst_root)
+        .env("BROSYNC_MODE", mode_str)
+        .output()?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(CoreError::Other(format!(
+            "{hook_label} hook exited with status {}: {stderr}",
+            out.status
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_preserved_symlink(src_path: &Path, dst_path: &Path) -> Result<u64, CoreError> {
+    let target = fs::read_link(src_path)?;
+    if let Some(parent) = dst_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::symlink_metadata(dst_path).is_ok() {
+        let _ = fs::remove_file(dst_path);
+    }
+    std::os::unix::fs::symlink(&target, dst_path)?;
+    Ok(target.to_string_lossy().len() as u64)
+}
+
+#[cfg(not(unix))]
+fn copy_preserved_symlink(_src_path: &Path, _dst_path: &Path) -> Result<u64, CoreError> {
+    Err(CoreError::Other(
+        "Symlink preservation requires a POSIX filesystem".to_string(),
+    ))
+}
 
 const COPY_BUF_SIZE: usize = 256 * 1024; // 256 KB sequential streaming buffer
 const CIRCUIT_BREAKER_THRESHOLD: usize = 5;
@@ -204,7 +325,7 @@ fn prune_empty_parents(mut dir: Option<&Path>, stop_at: &Path) {
 }
 
 fn flush_destination_fs(dest_root: &Path) {
-    if is_mtp_path(dest_root) {
+    if is_mtp_path(dest_root) || is_network_path(dest_root) {
         return;
     }
     #[cfg(target_os = "linux")]
@@ -565,6 +686,26 @@ where
         DEFAULT_RESUMABLE_THRESHOLD,
         DEFAULT_RESUME_CHUNK_SIZE,
         cancel_flag,
+        None,
+        on_progress,
+    )
+}
+
+pub fn execute_sync_controlled<F>(
+    request: &SyncRequest,
+    cancel_flag: &AtomicBool,
+    pause_ctrl: Option<&PauseController>,
+    on_progress: F,
+) -> Result<SyncReport, CoreError>
+where
+    F: FnMut(SyncProgressEvent) + Send,
+{
+    execute_sync_with_options(
+        request,
+        DEFAULT_RESUMABLE_THRESHOLD,
+        DEFAULT_RESUME_CHUNK_SIZE,
+        cancel_flag,
+        pause_ctrl,
         on_progress,
     )
 }
@@ -574,17 +715,29 @@ fn execute_sync_with_options<F>(
     resumable_threshold: u64,
     resume_chunk_size: u64,
     cancel_flag: &AtomicBool,
+    pause_ctrl: Option<&PauseController>,
     mut on_progress: F,
 ) -> Result<SyncReport, CoreError>
 where
     F: FnMut(SyncProgressEvent) + Send,
 {
     let start = Instant::now();
+    let paused_ms_total = AtomicU64::new(0);
     let src_root = Path::new(&request.source);
     let dst_root = Path::new(&request.destination);
 
     validate_source_dest_paths(src_root, dst_root)?;
     let canon_dst = fs::canonicalize(dst_root)?;
+
+    // Optional Pre-Sync Hook
+    if let Some(pre_cmd) = request.pre_sync_hook.as_deref() {
+        run_sync_hook(pre_cmd, "Pre-sync", src_root, dst_root, request.mode)?;
+    }
+
+    // Verify or initialize Vault Canary when encryption is enabled so mismatched passphrases fail fast
+    if let Some(pass) = request.encrypt_passphrase.as_deref().filter(|p| !p.is_empty()) {
+        ensure_or_verify_vault_canary(dst_root, pass)?;
+    }
 
     let has_deletions = request
         .actions
@@ -660,8 +813,14 @@ where
                          force: bool,
                          last_emit: &mut Instant| {
         if force || last_emit.elapsed().as_millis() >= 60 {
-            let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
-            let speed = (session_bytes as f64 / elapsed_secs) as u64;
+            let total_ms = start.elapsed().as_millis() as u64;
+            let active_ms = total_ms.saturating_sub(paused_ms_total.load(Ordering::Relaxed));
+            let elapsed_secs = (active_ms as f64 / 1000.0).max(0.001);
+            let speed = if stage == SyncStage::Paused {
+                0
+            } else {
+                (session_bytes as f64 / elapsed_secs) as u64
+            };
             on_progress(SyncProgressEvent {
                 stage,
                 current_file: current_file.to_string(),
@@ -673,6 +832,37 @@ where
             });
             *last_emit = Instant::now();
         }
+    };
+
+    let check_pause = |on_progress: &mut F,
+                       current_file: &str,
+                       completed: usize,
+                       bytes: u64,
+                       session_bytes: u64,
+                       last_emit: &mut Instant|
+     -> bool {
+        if let Some(pc) = pause_ctrl {
+            if pc.is_paused() {
+                emit_progress(
+                    on_progress,
+                    SyncStage::Paused,
+                    current_file,
+                    completed,
+                    bytes,
+                    session_bytes,
+                    true,
+                    last_emit,
+                );
+                match pc.wait_if_paused(cancel_flag) {
+                    Ok(dur) => {
+                        paused_ms_total.fetch_add(dur.as_millis() as u64, Ordering::Relaxed);
+                        return true;
+                    }
+                    Err(_) => return false,
+                }
+            }
+        }
+        true
     };
 
     let run_delete_batch = |batch: &[&SyncActionItem],
@@ -1075,6 +1265,28 @@ where
 
                     let mut on_evt = |evt: CopyCallbackEvent| match evt {
                         CopyCallbackEvent::Chunk(chunk_bytes) => {
+                            if let Some(pc) = pause_ctrl {
+                                if pc.is_paused() {
+                                    if let Ok(mut pm) = progress_mutex.lock() {
+                                        (pm.0)(SyncProgressEvent {
+                                            stage: SyncStage::Paused,
+                                            current_file: item.relative_path.clone(),
+                                            completed_files: shared_completed
+                                                .load(Ordering::Relaxed),
+                                            total_files,
+                                            bytes_transferred: shared_bytes
+                                                .load(Ordering::Relaxed),
+                                            total_bytes: total_transfer_bytes,
+                                            speed_bytes_per_sec: 0,
+                                        });
+                                        pm.1 = Instant::now();
+                                    }
+                                    if let Ok(dur) = pc.wait_if_paused(cancel_flag) {
+                                        paused_ms_total
+                                            .fetch_add(dur.as_millis() as u64, Ordering::Relaxed);
+                                    }
+                                }
+                            }
                             if let Some(rl) = &rate_limiter {
                                 rl.acquire(chunk_bytes, cancel_flag);
                             }
@@ -1085,7 +1297,9 @@ where
                                     + chunk_bytes;
                             if let Ok(mut pm) = progress_mutex.try_lock() {
                                 if pm.1.elapsed().as_millis() >= 60 {
-                                    let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
+                                    let active_ms = (start.elapsed().as_millis() as u64)
+                                        .saturating_sub(paused_ms_total.load(Ordering::Relaxed));
+                                    let elapsed_secs = (active_ms as f64 / 1000.0).max(0.001);
                                     let speed = (cur_session as f64 / elapsed_secs) as u64;
                                     (pm.0)(SyncProgressEvent {
                                         stage: SyncStage::Copying,
@@ -1263,7 +1477,15 @@ where
     } else {
     // Sequential path (default for HDDs, MTP, and single files)
     for item in &copies {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if !check_pause(
+            &mut on_progress,
+            &item.relative_path,
+            completed_files,
+            bytes_transferred,
+            session_bytes_transferred,
+            &mut last_emit,
+        ) || cancel_flag.load(Ordering::Relaxed)
+        {
             report.cancelled = true;
             break;
         }
@@ -1276,6 +1498,53 @@ where
 
         let src_path = src_root.join(&item.relative_path);
         let dst_path = dst_root.join(&item.relative_path);
+
+        // Handle preserved symlinks when symlink_policy == SymlinkPolicy::Preserve
+        if request.symlink_policy == SymlinkPolicy::Preserve {
+            if let Ok(sym_meta) = fs::symlink_metadata(&src_path) {
+                if sym_meta.file_type().is_symlink() {
+                    match copy_preserved_symlink(&src_path, &dst_path) {
+                        Ok(n) => {
+                            consecutive_io_errors = 0;
+                            match item.action {
+                                SyncActionKind::CopyNew => report.copied_count += 1,
+                                SyncActionKind::OverwriteModified => report.updated_count += 1,
+                                _ => {}
+                            }
+                            report.action_logs.push(ActionLogItem {
+                                relative_path: item.relative_path.clone(),
+                                action: item.action,
+                                outcome: if item.action == SyncActionKind::OverwriteModified {
+                                    ActionLogOutcome::Updated
+                                } else {
+                                    ActionLogOutcome::Copied
+                                },
+                                bytes: n,
+                                verified: false,
+                                error: None,
+                            });
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            report.failed_items.push(FailedItem {
+                                action: (*item).clone(),
+                                error: msg.clone(),
+                            });
+                            report.action_logs.push(ActionLogItem {
+                                relative_path: item.relative_path.clone(),
+                                action: item.action,
+                                outcome: ActionLogOutcome::Failed,
+                                bytes: 0,
+                                verified: false,
+                                error: Some(msg),
+                            });
+                        }
+                    }
+                    completed_files += 1;
+                    continue;
+                }
+            }
+        }
 
         let src_meta = match fs::metadata(&src_path) {
             Ok(m) if m.is_file() => m,
@@ -1413,6 +1682,16 @@ where
 
         let mut handle_copy_event = |evt: CopyCallbackEvent| match evt {
             CopyCallbackEvent::Chunk(chunk_bytes) => {
+                if !check_pause(
+                    &mut on_progress,
+                    &item.relative_path,
+                    completed_files,
+                    bytes_transferred,
+                    session_bytes_transferred,
+                    &mut last_emit,
+                ) {
+                    return;
+                }
                 if let Some(rl) = &rate_limiter {
                     rl.acquire(chunk_bytes, cancel_flag);
                 }
@@ -1604,6 +1883,24 @@ where
         );
     }
 
+    // Phase 3.4: Create requested empty directories when sync_empty_dirs is enabled
+    if request.sync_empty_dirs
+        && !report.cancelled
+        && report.aborted_reason.is_none()
+        && !request.empty_dirs.is_empty()
+    {
+        for rel_dir in &request.empty_dirs {
+            if cancel_flag.load(Ordering::Relaxed) {
+                report.cancelled = true;
+                break;
+            }
+            let target_dir = dst_root.join(rel_dir);
+            if !target_dir.exists() && fs::create_dir_all(&target_dir).is_ok() {
+                report.empty_dirs_created += 1;
+            }
+        }
+    }
+
     // Phase 3.5: Prune old BroSync Archive snapshots according to retention policy
     if report.archived_count > 0 && !report.cancelled && report.aborted_reason.is_none() {
         let policy = request.archive_retention.clone().unwrap_or_default();
@@ -1616,7 +1913,8 @@ where
         && (report.copied_count > 0
             || report.updated_count > 0
             || report.deleted_count > 0
-            || report.moved_count > 0)
+            || report.moved_count > 0
+            || report.empty_dirs_created > 0)
     {
         emit_progress(
             &mut on_progress,
@@ -1629,6 +1927,24 @@ where
             &mut last_emit,
         );
         flush_destination_fs(dst_root);
+    }
+
+    // Optional Post-Sync Hook (runs after drive flush when sync was not cancelled/aborted)
+    if !report.cancelled && report.aborted_reason.is_none() {
+        if let Some(post_cmd) = request.post_sync_hook.as_deref() {
+            if let Err(err) = run_sync_hook(post_cmd, "Post-sync", src_root, dst_root, request.mode) {
+                report.failed_items.push(FailedItem {
+                    action: SyncActionItem {
+                        relative_path: "<post-sync-hook>".to_string(),
+                        action: SyncActionKind::CopyNew,
+                        expected_src_size: None,
+                        expected_src_mtime: None,
+                        move_from_path: None,
+                    },
+                    error: err.to_string(),
+                });
+            }
+        }
     }
 
     report.bytes_transferred = bytes_transferred;
@@ -1679,6 +1995,11 @@ mod tests {
             profile_id: None,
             profile_name: None,
             compare_method: Some(CompareMethod::FastMetadata),
+            sync_empty_dirs: false,
+            empty_dirs: Vec::new(),
+            symlink_policy: SymlinkPolicy::Skip,
+            pre_sync_hook: None,
+            post_sync_hook: None,
             actions,
         }
     }
@@ -1703,6 +2024,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: false,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -1762,6 +2086,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: false,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -1819,6 +2146,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: false,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -1892,6 +2222,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: false,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -2054,6 +2387,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: true,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -2108,6 +2444,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: false,
                 encrypted_mode: false,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},
@@ -2290,7 +2629,7 @@ mod tests {
         req2.max_bytes_per_sec = Some(1024 * 1024);
 
         let r2 =
-            execute_sync_with_options(&req2, 128 * 1024, 256 * 1024, &cancel2, |_| {}).unwrap();
+            execute_sync_with_options(&req2, 128 * 1024, 256 * 1024, &cancel2, None, |_| {}).unwrap();
         assert!(!r2.cancelled);
         assert_eq!(r2.resumed_count, 1);
         assert_eq!(r2.verified_count, 1);
@@ -2345,5 +2684,126 @@ mod tests {
         let pre_cancel = AtomicBool::new(true);
         let report_c = execute_sync(&req, &pre_cancel, |_| {}).unwrap();
         assert!(report_c.cancelled);
+    }
+
+    #[test]
+    fn vault_canary_rejects_mismatched_passphrase_before_copying() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+
+        fs::write(src.path().join("first.txt"), b"secret-one").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut req1 = base_sync_request(
+            "v1".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            vec![SyncActionItem {
+                relative_path: "first.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: None,
+                expected_src_mtime: None,
+                move_from_path: None,
+            }],
+        );
+        req1.encrypt_passphrase = Some("correct-pass".to_string());
+        execute_sync(&req1, &cancel, |_| {}).unwrap();
+        assert!(dst.path().join(crate::crypto::VAULT_CANARY_FILENAME).is_file());
+
+        // Second sync with wrong passphrase must fail BEFORE writing second.txt
+        fs::write(src.path().join("second.txt"), b"secret-two").unwrap();
+        let mut req2 = base_sync_request(
+            "v2".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            vec![SyncActionItem {
+                relative_path: "second.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: None,
+                expected_src_mtime: None,
+                move_from_path: None,
+            }],
+        );
+        req2.encrypt_passphrase = Some("wrong-pass".to_string());
+        let err = execute_sync(&req2, &cancel, |_| {}).unwrap_err();
+        assert!(err.to_string().contains("passphrase mismatch"));
+        assert!(!dst.path().join("second.txt.brosync.enc").exists());
+    }
+
+    #[test]
+    fn pause_controller_pauses_and_resumes_sync_cleanly() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"hello-pause").unwrap();
+
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let pauser = std::sync::Arc::new(PauseController::new());
+        pauser.pause();
+
+        let pauser_wake = std::sync::Arc::clone(&pauser);
+        let wake_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(90));
+            pauser_wake.resume();
+        });
+
+        let req = base_sync_request(
+            "p1".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            vec![SyncActionItem {
+                relative_path: "a.txt".to_string(),
+                action: SyncActionKind::CopyNew,
+                expected_src_size: None,
+                expected_src_mtime: None,
+                move_from_path: None,
+            }],
+        );
+        let mut saw_paused_stage = false;
+        let report = execute_sync_controlled(&req, &cancel, Some(&pauser), |evt| {
+            if evt.stage == SyncStage::Paused {
+                saw_paused_stage = true;
+            }
+        })
+        .unwrap();
+        wake_thread.join().unwrap();
+
+        assert!(saw_paused_stage);
+        assert_eq!(report.copied_count, 1);
+        assert_eq!(fs::read(dst.path().join("a.txt")).unwrap(), b"hello-pause");
+    }
+
+    #[test]
+    fn syncs_empty_directories_and_runs_hooks() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::create_dir_all(src.path().join("empty_a/nested_empty")).unwrap();
+
+        let marker = dst.path().join("hook_ran.txt");
+        let cancel = AtomicBool::new(false);
+        let mut req = base_sync_request(
+            "ed1".to_string(),
+            src.path(),
+            dst.path(),
+            SyncMode::SafeCopy,
+            true,
+            false,
+            vec![],
+        );
+        req.sync_empty_dirs = true;
+        req.empty_dirs = vec!["empty_a/nested_empty".to_string()];
+        req.post_sync_hook = Some(format!("echo ok > '{}'", marker.display()));
+
+        let report = execute_sync(&req, &cancel, |_| {}).unwrap();
+        assert_eq!(report.empty_dirs_created, 1);
+        assert!(dst.path().join("empty_a/nested_empty").is_dir());
+        assert!(marker.is_file());
     }
 }

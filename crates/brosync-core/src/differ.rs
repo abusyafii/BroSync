@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::crypto::{read_vault_header, strip_encrypted_ext};
-use crate::drives::{get_disk_space, is_mtp_path};
+use crate::drives::{get_disk_space, is_mtp_path, is_network_path};
 use crate::ignore::IgnoreMatcher;
 use crate::models::{
     CompareMethod, CoreError, DiffEntry, DiffStatus, DiffSummary, ScanPhase, ScanProgressEvent,
     ScanRequest, ScanResult, ScanWarning, SyncMode, WarningKind,
 };
 use crate::rename::detect_moves_and_renames;
-use crate::scanner::scan_directory;
+use crate::scanner::{scan_directory_with_options, ScanOptions};
 
 const FAT32_MAX_FILE_SIZE: u64 = 4_294_967_295; // 4 GiB - 1 byte
 const MTIME_TOLERANCE_SECS: i64 = 2;
@@ -121,21 +121,39 @@ where
     validate_source_dest_paths(src_root, dst_root)?;
 
     let ignore = IgnoreMatcher::from_patterns(&request.ignore_patterns, true)?;
+    let scan_opts = ScanOptions {
+        respect_ignore_files: request.respect_ignore_files,
+        collect_empty_dirs: request.sync_empty_dirs,
+        symlink_policy: request.symlink_policy,
+    };
 
-    let src_scan = scan_directory(
+    let src_scan = scan_directory_with_options(
         src_root,
         &ignore,
+        &scan_opts,
         ScanPhase::ScanningSource,
         cancel_flag,
         &mut on_progress,
     )?;
-    let dst_scan = scan_directory(
+    let dst_scan = scan_directory_with_options(
         dst_root,
         &ignore,
+        &scan_opts,
         ScanPhase::ScanningDestination,
         cancel_flag,
         &mut on_progress,
     )?;
+
+    let empty_dirs_to_create: Vec<String> = if request.sync_empty_dirs {
+        src_scan
+            .empty_dirs
+            .iter()
+            .filter(|rel| !dst_root.join(rel).is_dir())
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let dest_space = get_disk_space(dst_root).unwrap_or(crate::models::DiskSpace {
         total_bytes: 0,
@@ -144,6 +162,7 @@ where
     });
     let source_is_mtp = is_mtp_path(src_root);
     let dest_is_mtp = is_mtp_path(dst_root);
+    let dest_is_network = is_network_path(dst_root);
 
     let mut warnings = src_scan.warnings;
     warnings.extend(dst_scan.warnings);
@@ -429,6 +448,8 @@ where
         dest_total_bytes: dest_space.total_bytes,
         source_is_mtp,
         dest_is_mtp,
+        dest_is_network,
+        empty_dirs_to_create,
         warnings,
     })
 }
@@ -436,6 +457,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::SymlinkPolicy;
     use filetime::{set_file_mtime, FileTime};
     use tempfile::tempdir;
 
@@ -474,6 +496,9 @@ mod tests {
             ignore_patterns: vec![],
             detect_moves: false,
             encrypted_mode: false,
+            respect_ignore_files: false,
+            sync_empty_dirs: false,
+            symlink_policy: SymlinkPolicy::Skip,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -511,6 +536,9 @@ mod tests {
             ignore_patterns: vec![],
             detect_moves: false,
             encrypted_mode: false,
+            respect_ignore_files: false,
+            sync_empty_dirs: false,
+            symlink_policy: SymlinkPolicy::Skip,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -541,6 +569,9 @@ mod tests {
             ignore_patterns: vec![],
             detect_moves: false,
             encrypted_mode: false,
+            respect_ignore_files: false,
+            sync_empty_dirs: false,
+            symlink_policy: SymlinkPolicy::Skip,
         };
         let cancel = AtomicBool::new(false);
         let res = scan_and_diff(&req, &cancel, |_| {}).unwrap();
@@ -592,6 +623,9 @@ mod tests {
                 ignore_patterns: vec![],
                 detect_moves: true,
                 encrypted_mode: true,
+                respect_ignore_files: false,
+                sync_empty_dirs: false,
+                symlink_policy: SymlinkPolicy::Skip,
             },
             &cancel,
             |_| {},

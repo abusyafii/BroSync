@@ -4,11 +4,22 @@ export type SyncMode = "safeCopy" | "mirror";
 
 export type CompareMethod = "fastMetadata" | "sizeOnly" | "contentHash";
 
-export type DeviceKind = "externalDrive" | "androidMtp";
+export type DeviceKind = "externalDrive" | "androidMtp" | "networkShare";
+
+export type SymlinkPolicy = "skip" | "follow" | "preserve";
+
+export type ScheduleAction = "remindOnly" | "autoRunSafeCopy";
 
 export type SyncActionKind = "copyNew" | "overwriteModified" | "deleteDestOnly" | "moveRenamed";
 
-export type SyncStage = "moving" | "deleting" | "copying" | "verifying" | "archiving" | "flushing";
+export type SyncStage =
+  | "moving"
+  | "deleting"
+  | "copying"
+  | "verifying"
+  | "archiving"
+  | "flushing"
+  | "paused";
 
 export type ScanPhase = "scanningSource" | "scanningDestination" | "hashing" | "detectingMoves";
 
@@ -65,6 +76,9 @@ export interface ScanRequest {
   ignorePatterns: string[];
   detectMoves: boolean;
   encryptedMode: boolean;
+  respectIgnoreFiles: boolean;
+  syncEmptyDirs: boolean;
+  symlinkPolicy: SymlinkPolicy;
 }
 
 export interface ScanProgressEvent {
@@ -82,6 +96,8 @@ export interface ScanResult {
   destTotalBytes: number;
   sourceIsMtp: boolean;
   destIsMtp: boolean;
+  destIsNetwork: boolean;
+  emptyDirsToCreate: string[];
   warnings: ScanWarning[];
 }
 
@@ -114,6 +130,11 @@ export interface SyncRequest {
   profileId?: string | null;
   profileName?: string | null;
   compareMethod?: CompareMethod;
+  syncEmptyDirs?: boolean;
+  emptyDirs?: string[];
+  symlinkPolicy?: SymlinkPolicy;
+  preSyncHook?: string | null;
+  postSyncHook?: string | null;
   actions: SyncActionItem[];
 }
 
@@ -160,6 +181,7 @@ export interface SyncReport {
   encryptedCount: number;
   resumedCount: number;
   verifiedCount: number;
+  emptyDirsCreated: number;
   bytesTransferred: number;
   durationMs: number;
   cancelled: boolean;
@@ -206,6 +228,13 @@ export interface BackupProfile {
   detectMoves: boolean;
   maxBytesPerSec: number | null;
   autoSyncIntervalHours: number | null;
+  scheduleAction: ScheduleAction;
+  respectIgnoreFiles: boolean;
+  syncEmptyDirs: boolean;
+  symlinkPolicy: SymlinkPolicy;
+  useKeyring: boolean;
+  preSyncHook: string | null;
+  postSyncHook: string | null;
 }
 
 export interface ResolvedProfile {
@@ -278,3 +307,77 @@ export interface CrossDriveDuplicateGroup {
   sizeBytes: number;
   locations: CatalogSearchHit[];
 }
+
+// Post-v1.0 types
+export interface EjectResult {
+  unmounted: boolean;
+  poweredOff: boolean;
+  message: string;
+}
+
+export interface IgnorePreset {
+  id: string;
+  label: string;
+  description: string;
+  patterns: string[];
+}
+
+export type ScrubStatus =
+  | "ok"
+  | "corrupted"
+  | "modified"
+  | "missing"
+  | "unreadable"
+  | "unhashed";
+
+export interface ScrubIssue {
+  relativePath: string;
+  status: ScrubStatus;
+  expectedHash: string | null;
+  actualHash: string | null;
+  message: string;
+}
+
+export interface ScrubProgressEvent {
+  checkedFiles: number;
+  totalFiles: number;
+  currentFile: string;
+  corruptedSoFar: number;
+}
+
+export interface DriveScrubReport {
+  driveUuid: string;
+  driveLabel: string;
+  totalEntries: number;
+  verifiedOk: number;
+  corruptedCount: number;
+  modifiedCount: number;
+  missingCount: number;
+  unhashedCount: number;
+  newlyHashedCount: number;
+  unreadableCount: number;
+  bytesVerified: number;
+  durationMs: number;
+  cancelled: boolean;
+  issues: ScrubIssue[];
+}
+
+export interface DiffPreviewLine {
+  kind: "same" | "added" | "removed";
+  text: string;
+}
+
+export interface FilePreviewResult {
+  kind: "text" | "image" | "binary";
+  srcSize: number | null;
+  dstSize: number | null;
+  srcMtime: number | null;
+  dstMtime: number | null;
+  diffLines: DiffPreviewLine[];
+  srcImageDataUrl: string | null;
+  dstImageDataUrl: string | null;
+  note: string | null;
+}
+
+export type TreeSortField = "name" | "status" | "size" | "modified";
+export type TreeSortDir = "asc" | "desc";

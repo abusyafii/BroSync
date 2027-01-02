@@ -154,6 +154,13 @@ mod tests {
             detect_moves: true,
             max_bytes_per_sec: None,
             auto_sync_interval_hours: None,
+            schedule_action: crate::models::ScheduleAction::RemindOnly,
+            respect_ignore_files: false,
+            sync_empty_dirs: false,
+            symlink_policy: crate::models::SymlinkPolicy::Skip,
+            use_keyring: false,
+            pre_sync_hook: None,
+            post_sync_hook: None,
         }
     }
 

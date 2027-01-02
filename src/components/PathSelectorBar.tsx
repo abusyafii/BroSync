@@ -1,4 +1,14 @@
-import { ArrowLeftRight, FolderOpen, HardDrive, RefreshCw, Smartphone } from "lucide-react";
+import { useState } from "react";
+import {
+  ArrowLeftRight,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Server,
+  Smartphone,
+} from "lucide-react";
 import { formatBytes } from "../lib/format";
 import type { DriveInfo } from "../types/brosync";
 
@@ -14,6 +24,7 @@ interface PathSelectorBarProps {
   onBrowseDest: () => void;
   onSwapPaths: () => void;
   onRefreshDrives: () => void;
+  onEjectDrive: (mountPoint: string, name: string) => Promise<void>;
 }
 
 export function PathSelectorBar({
@@ -28,7 +39,20 @@ export function PathSelectorBar({
   onBrowseDest,
   onSwapPaths,
   onRefreshDrives,
+  onEjectDrive,
 }: PathSelectorBarProps) {
+  const [ejectingMount, setEjectingMount] = useState<string | null>(null);
+
+  const handleEjectClick = async (mountPoint: string, name: string) => {
+    if (ejectingMount) return;
+    setEjectingMount(mountPoint);
+    try {
+      await onEjectDrive(mountPoint, name);
+    } finally {
+      setEjectingMount(null);
+    }
+  };
+
   return (
     <section className="border-t border-neutral-800 bg-[#141414] px-4 py-3">
       {/* Bottom 2-Column Splitview: Source <-> Destination */}
@@ -48,7 +72,7 @@ export function PathSelectorBar({
               value={sourcePath}
               disabled={disabled}
               onChange={(e) => onSourceChange(e.target.value)}
-              placeholder="Select source folder..."
+              placeholder="Select or drop source folder here..."
               className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
@@ -88,7 +112,7 @@ export function PathSelectorBar({
               value={destPath}
               disabled={disabled}
               onChange={(e) => onDestChange(e.target.value)}
-              placeholder="Select destination folder..."
+              placeholder="Select or drop destination folder here..."
               className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
@@ -104,7 +128,7 @@ export function PathSelectorBar({
         </div>
       </div>
 
-      {/* Detected External Drives & Android MTP Devices */}
+      {/* Detected External Drives, Android MTP & Network Shares */}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1 text-[11px] font-medium text-neutral-500">
           <span>Devices:</span>
@@ -112,7 +136,7 @@ export function PathSelectorBar({
             type="button"
             disabled={disabled || loadingDrives}
             onClick={onRefreshDrives}
-            title="Refresh detected USB drives and Android MTP devices"
+            title="Refresh detected USB drives, Android MTP phones, and network shares"
             className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-50"
           >
             <RefreshCw className={`h-3 w-3 ${loadingDrives ? "animate-spin" : ""}`} />
@@ -121,7 +145,7 @@ export function PathSelectorBar({
 
         {drives.length === 0 ? (
           <span className="text-[11px] text-neutral-500">
-            No external drives or Android MTP phones detected.
+            No external drives, Android MTP phones, or network shares detected.
           </span>
         ) : (
           drives.map((drive) => {
@@ -133,10 +157,12 @@ export function PathSelectorBar({
                   )
                 : 0;
             const isMtp = drive.kind === "androidMtp";
+            const isNetwork = drive.kind === "networkShare";
             const isSourceSelected =
               sourcePath === drive.mountPoint || sourcePath.startsWith(`${drive.mountPoint}/`);
             const isDestSelected =
               destPath === drive.mountPoint || destPath.startsWith(`${drive.mountPoint}/`);
+            const isEjecting = ejectingMount === drive.mountPoint;
 
             return (
               <div
@@ -149,6 +175,8 @@ export function PathSelectorBar({
               >
                 {isMtp ? (
                   <Smartphone className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                ) : isNetwork ? (
+                  <Server className="h-3.5 w-3.5 shrink-0 text-violet-400" />
                 ) : (
                   <HardDrive className="h-3.5 w-3.5 shrink-0 text-neutral-300" />
                 )}
@@ -158,8 +186,14 @@ export function PathSelectorBar({
                     <span className="max-w-[165px] truncate font-medium text-neutral-200">
                       {drive.name}
                     </span>
-                    <span className="rounded bg-neutral-900 px-1 text-[10px] uppercase text-neutral-400">
-                      {isMtp ? "MTP" : drive.fsType}
+                    <span
+                      className={`rounded px-1 text-[10px] uppercase ${
+                        isNetwork
+                          ? "bg-violet-500/15 text-violet-300"
+                          : "bg-neutral-900 text-neutral-400"
+                      }`}
+                    >
+                      {isMtp ? "MTP" : isNetwork ? `NAS · ${drive.fsType}` : drive.fsType}
                     </span>
                   </div>
                   {drive.totalBytes > 0 && (
@@ -203,6 +237,19 @@ export function PathSelectorBar({
                     }`}
                   >
                     Dst
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || isEjecting}
+                    onClick={() => void handleEjectClick(drive.mountPoint, drive.name)}
+                    title={`Safely eject / unmount ${drive.name}`}
+                    className="rounded p-1 text-neutral-500 hover:bg-neutral-800 hover:text-amber-300 disabled:opacity-40"
+                  >
+                    {isEjecting ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <LogOut className="h-3 w-3" />
+                    )}
                   </button>
                 </div>
               </div>

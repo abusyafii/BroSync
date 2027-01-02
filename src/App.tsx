@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   ArchiveRestore,
   Bell,
   Bookmark,
+  CheckCircle2,
   Database,
   History,
   Loader2,
@@ -20,6 +21,7 @@ import { ArchiveModal } from "./components/ArchiveModal";
 import { BroSyncLogo } from "./components/BroSyncLogo";
 import { CatalogModal } from "./components/CatalogModal";
 import { DiffTreeView } from "./components/DiffTreeView";
+import { FilePreviewModal } from "./components/FilePreviewModal";
 import { HistoryModal } from "./components/HistoryModal";
 import { MirrorConfirmModal } from "./components/MirrorConfirmModal";
 import { PathSelectorBar } from "./components/PathSelectorBar";
@@ -38,16 +40,25 @@ import {
   exportHistoryReport,
   getDefaultIgnorePatterns,
   getLogsPath,
+  getProfilePassphrase,
   isTauriRuntime,
   listHistory,
   listMountedDrives,
   listProfiles,
+  onAutoSyncFinished,
   onDrivesChanged,
+  onNativeFileDrop,
   onProfileDriveConnected,
+  pauseOperation,
   pickExportPath,
   pickFolder,
+  previewDiffFile,
+  resumeOperation,
+  revealInFileManager,
+  safeEjectDrive,
   saveProfile,
   scanAndDiff,
+  setAppRuntimePrefs,
 } from "./lib/tauri";
 import {
   buildDiffTree,
@@ -62,15 +73,20 @@ import type {
   DiffEntry,
   DiffStatus,
   DriveInfo,
+  FilePreviewResult,
   HotplugProfileNotification,
   ResolvedProfile,
   ScanProgressEvent,
   ScanResult,
+  SymlinkPolicy,
   SyncActionItem,
+  SyncActionKind,
   SyncHistoryEntry,
   SyncMode,
   SyncProgressEvent,
   SyncReport,
+  TreeSortDir,
+  TreeSortField,
 } from "./types/brosync";
 
 const ALL_STATUSES: DiffStatus[] = ["new", "modified", "moved", "identical", "destinationOnly"];
@@ -97,13 +113,18 @@ export default function App() {
   const [archiveMaxGb, setArchiveMaxGb] = useState(initialPrefs.archiveMaxGb);
   const [throttleMbPerSec, setThrottleMbPerSec] = useState(initialPrefs.throttleMbPerSec);
   const [parallelWorkers, setParallelWorkers] = useState(initialPrefs.parallelWorkers);
+  const [closeToTray, setCloseToTray] = useState(initialPrefs.closeToTray);
+  const [preventSleep, setPreventSleep] = useState(initialPrefs.preventSleep);
+  const [respectIgnoreFiles, setRespectIgnoreFiles] = useState(initialPrefs.respectIgnoreFiles);
+  const [syncEmptyDirs, setSyncEmptyDirs] = useState(initialPrefs.syncEmptyDirs);
+  const [symlinkPolicy, setSymlinkPolicy] = useState<SymlinkPolicy>(initialPrefs.symlinkPolicy);
   const [encryptPassphrase, setEncryptPassphrase] = useState("");
   const [logsPath, setLogsPath] = useState("~/.local/share/brosync/logs/brosync.log");
 
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [loadingDrives, setLoadingDrives] = useState(false);
 
-  // Phase 2 & 3 Modals
+  // Modals & Notices
   const [profiles, setProfiles] = useState<ResolvedProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<ResolvedProfile | null>(null);
   const [profilesOpen, setProfilesOpen] = useState(false);
@@ -112,6 +133,7 @@ export default function App() {
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [hotplugNotice, setHotplugNotice] = useState<HotplugProfileNotification | null>(null);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -119,15 +141,34 @@ export default function App() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  // Diff Tree Filters & Sorting
   const [activeStatuses, setActiveStatuses] = useState<Set<DiffStatus>>(
     () => new Set<DiffStatus>(["new", "modified", "moved", "destinationOnly"]),
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [minSizeBytes, setMinSizeBytes] = useState(0);
+  const [sortField, setSortField] = useState<TreeSortField>("name");
+  const [sortDir, setSortDir] = useState<TreeSortDir>("asc");
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Quick Diff Preview Modal
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewPath, setPreviewPath] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<FilePreviewResult | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  // Sync, Pause & Batch Queue State
   const [mirrorModalOpen, setMirrorModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<{
+    current: number;
+    total: number;
+    profileName: string;
+  } | null>(null);
   const [progressModalOpen, setProgressModalOpen] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
@@ -146,7 +187,13 @@ export default function App() {
       archiveMaxGb,
       throttleMbPerSec,
       parallelWorkers,
+      closeToTray,
+      preventSleep,
+      respectIgnoreFiles,
+      syncEmptyDirs,
+      symlinkPolicy,
     });
+    void setAppRuntimePrefs(closeToTray, preventSleep);
   }, [
     syncMode,
     compareMethod,
@@ -160,6 +207,11 @@ export default function App() {
     archiveMaxGb,
     throttleMbPerSec,
     parallelWorkers,
+    closeToTray,
+    preventSleep,
+    respectIgnoreFiles,
+    syncEmptyDirs,
+    symlinkPolicy,
   ]);
 
   const refreshDrives = useCallback(async () => {
@@ -202,6 +254,8 @@ export default function App() {
     let cancelled = false;
     let unlistenDrives: (() => void) | undefined;
     let unlistenHotplug: (() => void) | undefined;
+    let unlistenAutoSync: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
 
     void onDrivesChanged((nextDrives) => {
       setDrives(nextDrives);
@@ -219,10 +273,40 @@ export default function App() {
       else unlistenHotplug = fn;
     });
 
+    void onAutoSyncFinished(() => {
+      void refreshProfiles();
+      void refreshHistory();
+      setInfoBanner("Scheduled background Safe Copy backup completed.");
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenAutoSync = fn;
+    });
+
+    void onNativeFileDrop((paths, pos) => {
+      const first = paths[0];
+      if (!first) return;
+      const midX = window.innerWidth / 2;
+      if (pos.x <= midX) {
+        setSourcePath(first);
+      } else {
+        setDestPath(first);
+      }
+      setActiveProfile(null);
+      setScanResult(null);
+      setInfoBanner(
+        `Dropped folder assigned to ${pos.x <= midX ? "Source" : "Destination"}: ${first}`,
+      );
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenDrop = fn;
+    });
+
     return () => {
       cancelled = true;
       unlistenDrives?.();
       unlistenHotplug?.();
+      unlistenAutoSync?.();
+      unlistenDrop?.();
     };
   }, [refreshDrives, refreshProfiles, refreshHistory]);
 
@@ -275,9 +359,23 @@ export default function App() {
     setSelectedPaths(new Set());
     setExpandedFolders(new Set());
     setSearchQuery("");
+    setMinSizeBytes(0);
     setErrorBanner(null);
+    setInfoBanner(null);
     setHotplugNotice(null);
     setSyncReport(null);
+  };
+
+  const handleEjectDrive = async (mountPoint: string, name: string) => {
+    setErrorBanner(null);
+    try {
+      const res = await safeEjectDrive(mountPoint);
+      setInfoBanner(`${name}: ${res.message}`);
+      await refreshDrives();
+      await refreshProfiles();
+    } catch (err) {
+      setErrorBanner(`Failed to eject '${name}': ${typeof err === "string" ? err : String(err)}`);
+    }
   };
 
   const runScanWithParams = useCallback(
@@ -289,6 +387,9 @@ export default function App() {
       ignore: string[];
       moves: boolean;
       encrypted: boolean;
+      respectIgnore: boolean;
+      emptyDirs: boolean;
+      symlinks: SymlinkPolicy;
     }) => {
       if (!params.source.trim() || !params.destination.trim()) return;
       if (!isTauriRuntime()) {
@@ -299,6 +400,7 @@ export default function App() {
       }
 
       setErrorBanner(null);
+      setInfoBanner(null);
       setIsScanning(true);
       setScanProgress(null);
 
@@ -312,6 +414,9 @@ export default function App() {
             ignorePatterns: params.ignore,
             detectMoves: params.moves,
             encryptedMode: params.encrypted,
+            respectIgnoreFiles: params.respectIgnore,
+            syncEmptyDirs: params.emptyDirs,
+            symlinkPolicy: params.symlinks,
           },
           (evt) => setScanProgress(evt),
         );
@@ -358,6 +463,9 @@ export default function App() {
       ignore: customIgnorePatterns,
       moves: detectMoves,
       encrypted: encryptPassphrase.trim().length > 0,
+      respectIgnore: respectIgnoreFiles,
+      emptyDirs: syncEmptyDirs,
+      symlinks: symlinkPolicy,
     });
   }, [
     runScanWithParams,
@@ -368,9 +476,12 @@ export default function App() {
     customIgnorePatterns,
     detectMoves,
     encryptPassphrase,
+    respectIgnoreFiles,
+    syncEmptyDirs,
+    symlinkPolicy,
   ]);
 
-  const handleLoadProfile = (resolved: ResolvedProfile, autoScan: boolean) => {
+  const handleLoadProfile = async (resolved: ResolvedProfile, autoScan: boolean) => {
     const p = resolved.profile;
     setActiveProfile(resolved);
     setSourcePath(p.sourcePath);
@@ -383,9 +494,21 @@ export default function App() {
     setArchiveBeforeOverwrite(p.archiveBeforeOverwrite);
     setDetectMoves(p.detectMoves);
     setThrottleMbPerSec(p.maxBytesPerSec ? Math.round(p.maxBytesPerSec / (1024 * 1024)) : 0);
+    setRespectIgnoreFiles(p.respectIgnoreFiles);
+    setSyncEmptyDirs(p.syncEmptyDirs);
+    setSymlinkPolicy(p.symlinkPolicy);
     setScanResult(null);
     setProfilesOpen(false);
     setHotplugNotice(null);
+
+    let effectivePass = encryptPassphrase;
+    if (p.useKeyring) {
+      const stored = await getProfilePassphrase(p.id);
+      if (stored) {
+        effectivePass = stored;
+        setEncryptPassphrase(stored);
+      }
+    }
 
     if (autoScan) {
       void runScanWithParams({
@@ -395,15 +518,170 @@ export default function App() {
         compare: p.compareMethod,
         ignore: p.ignorePatterns,
         moves: p.detectMoves,
-        encrypted: encryptPassphrase.trim().length > 0,
+        encrypted: effectivePass.trim().length > 0,
+        respectIgnore: p.respectIgnoreFiles,
+        emptyDirs: p.syncEmptyDirs,
+        symlinks: p.symlinkPolicy,
       });
     }
   };
 
-  const handleSaveProfile = async (profile: BackupProfile) => {
+  const handleRunBatchOnline = async (onlineProfiles: ResolvedProfile[]) => {
+    if (onlineProfiles.length === 0) return;
+    setProfilesOpen(false);
+    setErrorBanner(null);
+    setSyncReport(null);
+    setSyncProgress(null);
+    setIsPaused(false);
+    setIsSyncing(true);
+    setProgressModalOpen(true);
+
+    const aggregate: SyncReport = {
+      copiedCount: 0,
+      updatedCount: 0,
+      deletedCount: 0,
+      skippedCount: 0,
+      movedCount: 0,
+      archivedCount: 0,
+      encryptedCount: 0,
+      resumedCount: 0,
+      verifiedCount: 0,
+      emptyDirsCreated: 0,
+      bytesTransferred: 0,
+      durationMs: 0,
+      cancelled: false,
+      abortedReason: null,
+      failedItems: [],
+      actionLogs: [],
+    };
+
+    try {
+      for (let idx = 0; idx < onlineProfiles.length; idx++) {
+        const item = onlineProfiles[idx];
+        const p = item.profile;
+        setBatchStatus({
+          current: idx + 1,
+          total: onlineProfiles.length,
+          profileName: p.name,
+        });
+
+        let pass: string | null = encryptPassphrase.trim() ? encryptPassphrase : null;
+        if (p.useKeyring) {
+          const fromKeyring = await getProfilePassphrase(p.id);
+          if (fromKeyring) pass = fromKeyring;
+        }
+
+        const scan = await scanAndDiff(
+          {
+            source: p.sourcePath,
+            destination: item.resolvedDestPath,
+            mode: p.syncMode,
+            compareMethod: p.compareMethod,
+            ignorePatterns: p.ignorePatterns,
+            detectMoves: p.detectMoves,
+            encryptedMode: Boolean(pass),
+            respectIgnoreFiles: p.respectIgnoreFiles,
+            syncEmptyDirs: p.syncEmptyDirs,
+            symlinkPolicy: p.symlinkPolicy,
+          },
+          () => {},
+        );
+
+        const actions: SyncActionItem[] = [];
+        for (const e of scan.entries) {
+          if (!e.defaultSelected) continue;
+          let action: SyncActionKind | null = null;
+          if (e.status === "new") action = "copyNew";
+          else if (e.status === "modified") action = "overwriteModified";
+          else if (e.status === "moved") action = "moveRenamed";
+          else if (e.status === "destinationOnly" && p.syncMode === "mirror")
+            action = "deleteDestOnly";
+          if (!action) continue;
+          actions.push({
+            relativePath: e.relativePath,
+            action,
+            expectedSrcSize: e.srcSize,
+            expectedSrcMtime: e.srcMtime,
+            moveFromPath: e.movedFrom,
+          });
+        }
+
+        if (actions.length === 0 && scan.emptyDirsToCreate.length === 0) {
+          continue;
+        }
+
+        const rep = await executeSync(
+          {
+            scanId: scan.scanId,
+            source: p.sourcePath,
+            destination: item.resolvedDestPath,
+            mode: p.syncMode,
+            useTrash: p.useTrash,
+            verifyAfterCopy: p.verifyAfterCopy,
+            archiveBeforeOverwrite: p.archiveBeforeOverwrite,
+            archiveRetention: {
+              maxVersionsPerFile: archiveMaxVersions,
+              maxAgeDays: archiveMaxAgeDays,
+              maxTotalBytes: archiveMaxGb * 1024 * 1024 * 1024,
+            },
+            maxBytesPerSec: p.maxBytesPerSec,
+            parallelWorkers: parallelWorkers > 0 ? parallelWorkers : null,
+            encryptPassphrase: pass,
+            profileId: p.id,
+            profileName: p.name,
+            compareMethod: p.compareMethod,
+            syncEmptyDirs: p.syncEmptyDirs,
+            emptyDirs: scan.emptyDirsToCreate,
+            symlinkPolicy: p.symlinkPolicy,
+            preSyncHook: p.preSyncHook,
+            postSyncHook: p.postSyncHook,
+            actions,
+          },
+          (evt) => setSyncProgress(evt),
+        );
+
+        aggregate.copiedCount += rep.copiedCount;
+        aggregate.updatedCount += rep.updatedCount;
+        aggregate.deletedCount += rep.deletedCount;
+        aggregate.skippedCount += rep.skippedCount;
+        aggregate.movedCount += rep.movedCount;
+        aggregate.archivedCount += rep.archivedCount;
+        aggregate.encryptedCount += rep.encryptedCount;
+        aggregate.resumedCount += rep.resumedCount;
+        aggregate.verifiedCount += rep.verifiedCount;
+        aggregate.emptyDirsCreated += rep.emptyDirsCreated;
+        aggregate.bytesTransferred += rep.bytesTransferred;
+        aggregate.durationMs += rep.durationMs;
+        aggregate.failedItems.push(...rep.failedItems);
+
+        if (rep.cancelled) {
+          aggregate.cancelled = true;
+          break;
+        }
+        if (rep.abortedReason) {
+          aggregate.abortedReason = `[${p.name}] ${rep.abortedReason}`;
+          break;
+        }
+      }
+      setSyncReport(aggregate);
+    } catch (err) {
+      setProgressModalOpen(false);
+      setErrorBanner(typeof err === "string" ? err : String(err));
+    } finally {
+      setIsSyncing(false);
+      setIsPaused(false);
+      setBatchStatus(null);
+      void refreshDrives();
+      void refreshProfiles();
+      void refreshHistory();
+    }
+  };
+
+  const handleSaveProfile = async (profile: BackupProfile): Promise<ResolvedProfile> => {
     const saved = await saveProfile(profile);
     await refreshProfiles();
     setActiveProfile(saved);
+    return saved;
   };
 
   const handleDeleteProfile = async (id: string) => {
@@ -418,7 +696,7 @@ export default function App() {
     if (!hotplugNotice) return;
     const matched = profiles.find((p) => p.profile.id === hotplugNotice.profileId);
     if (matched) {
-      handleLoadProfile(matched, true);
+      void handleLoadProfile(matched, true);
     } else {
       setHotplugNotice(null);
       setProfilesOpen(true);
@@ -440,11 +718,66 @@ export default function App() {
     await refreshHistory();
   };
 
+  const handleSortChange = (field: TreeSortField) => {
+    if (sortField === field) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDir(field === "size" || field === "modified" ? "desc" : "asc");
+    }
+  };
+
+  const handlePreviewFile = async (relativePath: string) => {
+    setPreviewPath(relativePath);
+    setPreviewOpen(true);
+    setPreviewLoading(true);
+    setPreviewData(null);
+    setPreviewError(null);
+    try {
+      const data = await previewDiffFile(sourcePath.trim(), destPath.trim(), relativePath);
+      setPreviewData(data);
+    } catch (err) {
+      setPreviewError(typeof err === "string" ? err : String(err));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleRevealPath = (side: "source" | "dest", relativePath: string) => {
+    const root = (side === "source" ? sourcePath : destPath).trim().replace(/\/+$/, "");
+    if (!root) return;
+    void revealInFileManager(`${root}/${relativePath}`).catch((err) => {
+      setErrorBanner(typeof err === "string" ? err : String(err));
+    });
+  };
+
+  const handleAddIgnorePattern = (pattern: string) => {
+    const nextPatterns = Array.from(new Set([...customIgnorePatterns, pattern]));
+    setCustomIgnorePatterns(nextPatterns);
+    setInfoBanner(`Added "${pattern}" to ignore rules — re-scanning...`);
+    void runScanWithParams({
+      source: sourcePath,
+      destination: destPath,
+      mode: syncMode,
+      compare: compareMethod,
+      ignore: nextPatterns,
+      moves: detectMoves,
+      encrypted: encryptPassphrase.trim().length > 0,
+      respectIgnore: respectIgnoreFiles,
+      emptyDirs: syncEmptyDirs,
+      symlinks: symlinkPolicy,
+    });
+  };
+
   const filteredEntries = useMemo<DiffEntry[]>(() => {
     if (!scanResult) return [];
     const q = searchQuery.trim().toLowerCase();
     return scanResult.entries.filter((e) => {
       if (!activeStatuses.has(e.status)) return false;
+      if (minSizeBytes > 0) {
+        const sz = e.srcSize ?? e.dstSize ?? 0;
+        if (sz < minSizeBytes) return false;
+      }
       if (q) {
         const matchPath = e.relativePath.toLowerCase().includes(q);
         const matchOld = e.movedFrom?.toLowerCase().includes(q) ?? false;
@@ -452,7 +785,7 @@ export default function App() {
       }
       return true;
     });
-  }, [scanResult, activeStatuses, searchQuery]);
+  }, [scanResult, activeStatuses, searchQuery, minSizeBytes]);
 
   const diffTree = useMemo(
     () => buildDiffTree(filteredEntries, syncMode),
@@ -460,8 +793,8 @@ export default function App() {
   );
 
   const visibleRows = useMemo(
-    () => flattenVisibleTree(diffTree, expandedFolders, selectedPaths, syncMode),
-    [diffTree, expandedFolders, selectedPaths, syncMode],
+    () => flattenVisibleTree(diffTree, expandedFolders, selectedPaths, syncMode, sortField, sortDir),
+    [diffTree, expandedFolders, selectedPaths, syncMode, sortField, sortDir],
   );
 
   const selectionStats = useMemo(() => {
@@ -559,65 +892,117 @@ export default function App() {
     };
   }, [scanResult, selectedPaths, syncMode, useTrash, archiveBeforeOverwrite]);
 
-  const runSyncWithActions = async (actions: SyncActionItem[]) => {
-    if (!scanResult || actions.length === 0) return;
+  const ejectableDestDrive = useMemo<DriveInfo | null>(() => {
+    const trimmed = destPath.trim();
+    if (!trimmed) return null;
+    return (
+      drives.find((d) => trimmed === d.mountPoint || trimmed.startsWith(`${d.mountPoint}/`)) ??
+      null
+    );
+  }, [drives, destPath]);
 
-    setMirrorModalOpen(false);
-    setErrorBanner(null);
-    setSyncReport(null);
-    setSyncProgress(null);
-    setIsSyncing(true);
-    setProgressModalOpen(true);
+  const runSyncWithActions = useCallback(
+    async (actions: SyncActionItem[]) => {
+      if (!scanResult) return;
+      if (actions.length === 0 && scanResult.emptyDirsToCreate.length === 0) return;
 
-    try {
-      const report = await executeSync(
-        {
-          scanId: scanResult.scanId,
-          source: sourcePath.trim(),
-          destination: destPath.trim(),
-          mode: syncMode,
-          useTrash,
-          verifyAfterCopy,
-          archiveBeforeOverwrite,
-          archiveRetention: {
-            maxVersionsPerFile: archiveMaxVersions,
-            maxAgeDays: archiveMaxAgeDays,
-            maxTotalBytes: archiveMaxGb * 1024 * 1024 * 1024,
+      setMirrorModalOpen(false);
+      setErrorBanner(null);
+      setSyncReport(null);
+      setSyncProgress(null);
+      setIsPaused(false);
+      setBatchStatus(null);
+      setIsSyncing(true);
+      setProgressModalOpen(true);
+
+      try {
+        const report = await executeSync(
+          {
+            scanId: scanResult.scanId,
+            source: sourcePath.trim(),
+            destination: destPath.trim(),
+            mode: syncMode,
+            useTrash,
+            verifyAfterCopy,
+            archiveBeforeOverwrite,
+            archiveRetention: {
+              maxVersionsPerFile: archiveMaxVersions,
+              maxAgeDays: archiveMaxAgeDays,
+              maxTotalBytes: archiveMaxGb * 1024 * 1024 * 1024,
+            },
+            maxBytesPerSec: throttleMbPerSec > 0 ? throttleMbPerSec * 1024 * 1024 : null,
+            parallelWorkers: parallelWorkers > 0 ? parallelWorkers : null,
+            encryptPassphrase: encryptPassphrase.trim() ? encryptPassphrase : null,
+            profileId: activeProfile?.profile.id ?? null,
+            profileName: activeProfile?.profile.name ?? null,
+            compareMethod,
+            syncEmptyDirs,
+            emptyDirs: scanResult.emptyDirsToCreate,
+            symlinkPolicy,
+            preSyncHook: activeProfile?.profile.preSyncHook ?? null,
+            postSyncHook: activeProfile?.profile.postSyncHook ?? null,
+            actions,
           },
-          maxBytesPerSec: throttleMbPerSec > 0 ? throttleMbPerSec * 1024 * 1024 : null,
-          parallelWorkers: parallelWorkers > 0 ? parallelWorkers : null,
-          encryptPassphrase: encryptPassphrase.trim() ? encryptPassphrase : null,
-          profileId: activeProfile?.profile.id ?? null,
-          profileName: activeProfile?.profile.name ?? null,
-          compareMethod,
-          actions,
-        },
-        (evt) => setSyncProgress(evt),
-      );
-      setSyncReport(report);
-    } catch (err) {
-      setProgressModalOpen(false);
-      setErrorBanner(typeof err === "string" ? err : String(err));
-    } finally {
-      setIsSyncing(false);
-      void refreshDrives();
-      void refreshProfiles();
-      void refreshHistory();
-    }
-  };
+          (evt) => setSyncProgress(evt),
+        );
+        setSyncReport(report);
+      } catch (err) {
+        setProgressModalOpen(false);
+        setErrorBanner(typeof err === "string" ? err : String(err));
+      } finally {
+        setIsSyncing(false);
+        setIsPaused(false);
+        void refreshDrives();
+        void refreshProfiles();
+        void refreshHistory();
+      }
+    },
+    [
+      scanResult,
+      sourcePath,
+      destPath,
+      syncMode,
+      useTrash,
+      verifyAfterCopy,
+      archiveBeforeOverwrite,
+      archiveMaxVersions,
+      archiveMaxAgeDays,
+      archiveMaxGb,
+      throttleMbPerSec,
+      parallelWorkers,
+      encryptPassphrase,
+      activeProfile,
+      compareMethod,
+      syncEmptyDirs,
+      symlinkPolicy,
+      refreshDrives,
+      refreshProfiles,
+      refreshHistory,
+    ],
+  );
 
-  const handleStartBackupClick = () => {
+  const handleStartBackupClick = useCallback(() => {
     if (syncMode === "mirror" && selectionStats.deleteCount > 0) {
       setMirrorModalOpen(true);
     } else {
       void runSyncWithActions(selectionStats.actions);
     }
-  };
+  }, [syncMode, selectionStats.deleteCount, selectionStats.actions, runSyncWithActions]);
 
   const handleRetryFailed = () => {
     if (!syncReport || syncReport.failedItems.length === 0) return;
     const retryActions = syncReport.failedItems.map((fi) => fi.action);
     void runSyncWithActions(retryActions);
+  };
+
+  const handlePauseSync = () => {
+    setIsPaused(true);
+    void pauseOperation();
+  };
+
+  const handleResumeSync = () => {
+    setIsPaused(false);
+    void resumeOperation();
   };
 
   const handleToggleStatus = (status: DiffStatus) => {
@@ -672,6 +1057,62 @@ export default function App() {
 
   const busy = isScanning || isSyncing;
   const canScan = sourcePath.trim().length > 0 && destPath.trim().length > 0;
+
+  // Global Keyboard Shortcuts (v1.2.4)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (previewOpen) setPreviewOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (profilesOpen) setProfilesOpen(false);
+        else if (historyOpen) setHistoryOpen(false);
+        else if (catalogOpen) setCatalogOpen(false);
+        else if (archiveOpen) setArchiveOpen(false);
+        else if (mirrorModalOpen) setMirrorModalOpen(false);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if ((mod && e.key.toLowerCase() === "r") || e.key === "F5") {
+        if (canScan && !busy) {
+          e.preventDefault();
+          handleScan();
+        }
+      } else if (mod && e.key === "Enter") {
+        if (scanResult && !busy && selectionStats.actions.length > 0) {
+          e.preventDefault();
+          handleStartBackupClick();
+        }
+      } else if (mod && e.key.toLowerCase() === "f") {
+        if (scanResult && searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+          searchInputRef.current.select();
+        }
+      } else if (mod && e.key === ",") {
+        if (!busy) {
+          e.preventDefault();
+          setSettingsOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    busy,
+    canScan,
+    scanResult,
+    selectionStats.actions.length,
+    previewOpen,
+    settingsOpen,
+    profilesOpen,
+    historyOpen,
+    catalogOpen,
+    archiveOpen,
+    mirrorModalOpen,
+    handleScan,
+    handleStartBackupClick,
+  ]);
+
   const canClear =
     !busy &&
     (sourcePath.length > 0 ||
@@ -684,19 +1125,10 @@ export default function App() {
 
   const compareFooterMeta =
     compareMethod === "sizeOnly"
-      ? {
-          label: "Size Only (MTP)",
-          dot: "bg-cyan-500/75",
-        }
+      ? { label: "Size Only (MTP)", dot: "bg-cyan-500/75" }
       : compareMethod === "contentHash"
-        ? {
-            label: "BLAKE3",
-            dot: "bg-violet-500/75",
-          }
-        : {
-            label: "Fast",
-            dot: "bg-sky-500/75",
-          };
+        ? { label: "BLAKE3", dot: "bg-violet-500/75" }
+        : { label: "Fast", dot: "bg-sky-500/75" };
 
   const scanPhaseLabel =
     scanProgress?.phase === "scanningSource"
@@ -711,9 +1143,10 @@ export default function App() {
 
   const statusBarState = isSyncing
     ? {
-        dot: "bg-amber-500/80 animate-pulse",
-        text:
-          syncProgress?.stage === "moving"
+        dot: isPaused ? "bg-amber-400" : "bg-amber-500/80 animate-pulse",
+        text: isPaused
+          ? "Backup paused"
+          : syncProgress?.stage === "moving"
             ? "Renaming moved files..."
             : syncProgress?.stage === "archiving"
               ? "Archiving previous version..."
@@ -741,7 +1174,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col bg-[#0D0D0D] text-neutral-100">
-      {/* Header: Logo Top-Left · Safe Copy / Mirror Center · Scan, Catalog, Archive, Profiles, History, Settings Right */}
+      {/* Header */}
       <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-neutral-800/90 bg-[#141414] px-4 py-2.5">
         {/* Left: Logo + Brand Name + Active Profile Pill */}
         <div className="flex min-w-0 items-center gap-2.5">
@@ -763,7 +1196,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Center: Mode Toggle (Matte Safe Copy / Mirror) + Compare Method Dropdown */}
+        {/* Center: Mode Toggle + Compare Method Dropdown */}
         <div className="flex items-center justify-center gap-2">
           <div className="inline-flex h-8 items-center rounded-md border border-neutral-800 bg-[#0B0B0B] p-0.5 text-xs">
             <button
@@ -816,7 +1249,7 @@ export default function App() {
           </select>
         </div>
 
-        {/* Right: Clear + Scan + Catalog + Archive + Profiles + History + Settings */}
+        {/* Right: Clear + Scan + Modals */}
         <div className="flex items-center justify-end gap-1.5">
           {isScanning && scanProgress && (
             <div className="mr-1 flex max-w-[140px] items-center gap-1.5 text-xs text-neutral-300">
@@ -853,6 +1286,7 @@ export default function App() {
                 type="button"
                 disabled={!canScan || busy}
                 onClick={handleScan}
+                title="Scan & Compare (Ctrl+R)"
                 className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-100 px-3 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <ScanSearch className="h-3.5 w-3.5" />
@@ -865,7 +1299,7 @@ export default function App() {
             type="button"
             disabled={busy}
             onClick={() => setCatalogOpen(true)}
-            title="Offline Drive Catalog & Cross-Drive Duplicate Finder"
+            title="Offline Drive Catalog & Bit-Rot Integrity Audit"
             aria-label="Open Drive Catalog"
             className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
           >
@@ -890,7 +1324,7 @@ export default function App() {
               void refreshProfiles();
               setProfilesOpen(true);
             }}
-            title="Saved Backup Profiles"
+            title="Saved Backup Profiles & Batch Queue"
             aria-label="Open Saved Profiles"
             className="relative flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
           >
@@ -920,7 +1354,7 @@ export default function App() {
             type="button"
             disabled={busy}
             onClick={() => setSettingsOpen(true)}
-            title="Settings"
+            title="Settings (Ctrl+,)"
             aria-label="Open Settings"
             className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
           >
@@ -961,7 +1395,21 @@ export default function App() {
         </div>
       )}
 
-      {/* Contextual Banners */}
+      {/* Contextual Info Banner */}
+      {infoBanner && (
+        <div className="flex items-center gap-2 border-b border-emerald-500/25 bg-emerald-500/10 px-4 py-1.5 text-xs text-emerald-200">
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span className="flex-1">{infoBanner}</span>
+          <button
+            type="button"
+            onClick={() => setInfoBanner(null)}
+            className="text-emerald-300 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {syncMode === "mirror" && (
         <div className="flex items-center gap-2 border-b border-rose-500/25 bg-rose-500/10 px-4 py-1.5 text-xs text-rose-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
@@ -1003,7 +1451,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Top/Main Workspace: Diff Tree or Minimal Empty State */}
+      {/* Main Workspace */}
       {scanResult ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <SummaryStrip
@@ -1011,8 +1459,11 @@ export default function App() {
             warnings={scanResult.warnings}
             activeStatuses={activeStatuses}
             searchQuery={searchQuery}
+            minSizeBytes={minSizeBytes}
+            searchInputRef={searchInputRef}
             onToggleStatus={handleToggleStatus}
             onSearchChange={setSearchQuery}
+            onMinSizeChange={setMinSizeBytes}
             onSelectAllActionable={handleSelectAllActionable}
             onDeselectAll={() => setSelectedPaths(new Set())}
             onExpandAll={() => setExpandedFolders(new Set(collectAllFolderIds(diffTree)))}
@@ -1021,19 +1472,25 @@ export default function App() {
           <DiffTreeView
             rows={visibleRows}
             syncMode={syncMode}
+            sortField={sortField}
+            sortDir={sortDir}
+            onSortChange={handleSortChange}
             onToggleFolder={handleToggleFolder}
             onToggleFolderSelection={handleToggleFolderSelection}
             onToggleFileSelection={handleToggleFileSelection}
+            onPreviewFile={(rel) => void handlePreviewFile(rel)}
+            onRevealPath={handleRevealPath}
+            onAddIgnorePattern={handleAddIgnorePattern}
           />
         </div>
       ) : (
         <main className="flex flex-1 flex-col items-center justify-center bg-[#0D0D0D] p-8 text-center">
           <BroSyncLogo className="h-14 w-14 opacity-90" />
           <h2 className="mt-4 text-sm font-semibold text-neutral-200">
-            Select Source &amp; Destination Below
+            Select or Drop Source &amp; Destination Folders Below
           </h2>
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-500">
-            Pick folders, load a saved{" "}
+            Drop folders onto left/right sides, load a saved{" "}
             <button
               type="button"
               onClick={() => setProfilesOpen(true)}
@@ -1041,7 +1498,7 @@ export default function App() {
             >
               Profile
             </button>
-            , or search unplugged drives in{" "}
+            , or audit unplugged drives in{" "}
             <button
               type="button"
               onClick={() => setCatalogOpen(true)}
@@ -1075,6 +1532,7 @@ export default function App() {
         onBrowseDest={() => void handleBrowseDest()}
         onSwapPaths={handleSwapPaths}
         onRefreshDrives={() => void refreshDrives()}
+        onEjectDrive={handleEjectDrive}
       />
 
       {/* Action Footer Bar */}
@@ -1097,13 +1555,11 @@ export default function App() {
       {/* Always-Visible Slim Matte Footer Status Bar */}
       <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/80 bg-[#090909] px-4 py-1.5 text-[11px] text-neutral-400">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {/* Operational Status Pill */}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusBarState.dot}`} />
             <span className="truncate font-medium">{statusBarState.text}</span>
           </span>
 
-          {/* Sync Mode Indicator (Matte) */}
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 font-medium ${
               syncMode === "mirror" ? "text-rose-300/85" : "text-emerald-300/85"
@@ -1117,7 +1573,6 @@ export default function App() {
             {syncMode === "mirror" ? "Mirror" : "Safe Copy"}
           </span>
 
-          {/* Compare Method Indicator (Matte) */}
           <button
             type="button"
             disabled={busy}
@@ -1178,11 +1633,20 @@ export default function App() {
               <span>{formatBytes(scanResult.destFreeBytes)} free</span>
             </span>
           )}
-          <span className="font-mono text-[10px] text-neutral-500">v1.0.0</span>
+          <span className="font-mono text-[10px] text-neutral-500">v1.3.0</span>
         </div>
       </div>
 
       {/* Modals */}
+      <FilePreviewModal
+        open={previewOpen}
+        relativePath={previewPath}
+        loading={previewLoading}
+        preview={previewData}
+        error={previewError}
+        onClose={() => setPreviewOpen(false)}
+      />
+
       <CatalogModal
         open={catalogOpen}
         liveDrives={drives}
@@ -1210,10 +1674,14 @@ export default function App() {
         currentArchiveBeforeOverwrite={archiveBeforeOverwrite}
         currentDetectMoves={detectMoves}
         currentThrottleMbPerSec={throttleMbPerSec}
+        currentRespectIgnoreFiles={respectIgnoreFiles}
+        currentSyncEmptyDirs={syncEmptyDirs}
+        currentSymlinkPolicy={symlinkPolicy}
         disabled={busy}
         onSaveProfile={handleSaveProfile}
         onDeleteProfile={handleDeleteProfile}
-        onLoadProfile={handleLoadProfile}
+        onLoadProfile={(res, auto) => void handleLoadProfile(res, auto)}
+        onRunBatchOnline={(online) => void handleRunBatchOnline(online)}
         onClose={() => setProfilesOpen(false)}
       />
 
@@ -1238,6 +1706,11 @@ export default function App() {
         archiveMaxGb={archiveMaxGb}
         throttleMbPerSec={throttleMbPerSec}
         parallelWorkers={parallelWorkers}
+        closeToTray={closeToTray}
+        preventSleep={preventSleep}
+        respectIgnoreFiles={respectIgnoreFiles}
+        syncEmptyDirs={syncEmptyDirs}
+        symlinkPolicy={symlinkPolicy}
         encryptPassphrase={encryptPassphrase}
         logsPath={logsPath}
         defaultIgnorePatterns={defaultIgnorePatterns}
@@ -1256,6 +1729,11 @@ export default function App() {
         }}
         onThrottleChange={setThrottleMbPerSec}
         onParallelWorkersChange={setParallelWorkers}
+        onCloseToTrayChange={setCloseToTray}
+        onPreventSleepChange={setPreventSleep}
+        onRespectIgnoreFilesChange={setRespectIgnoreFiles}
+        onSyncEmptyDirsChange={setSyncEmptyDirs}
+        onSymlinkPolicyChange={setSymlinkPolicy}
         onEncryptPassphraseChange={setEncryptPassphrase}
         onCustomIgnoreChange={setCustomIgnorePatterns}
         onClose={() => setSettingsOpen(false)}
@@ -1276,14 +1754,20 @@ export default function App() {
       <ProgressModal
         open={progressModalOpen}
         isSyncing={isSyncing}
+        isPaused={isPaused}
+        batchStatus={batchStatus}
         progress={syncProgress}
         report={syncReport}
+        ejectableDrive={ejectableDestDrive}
+        onPauseSync={handlePauseSync}
+        onResumeSync={handleResumeSync}
         onCancelSync={() => void cancelOperation()}
         onRetryFailed={handleRetryFailed}
         onRescan={() => {
           setProgressModalOpen(false);
           handleScan();
         }}
+        onEjectDrive={handleEjectDrive}
         onClose={() => setProgressModalOpen(false)}
       />
     </div>

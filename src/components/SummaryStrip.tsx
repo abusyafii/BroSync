@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import {
   AlertTriangle,
   CheckSquare,
@@ -17,8 +17,11 @@ interface SummaryStripProps {
   warnings: ScanWarning[];
   activeStatuses: Set<DiffStatus>;
   searchQuery: string;
+  minSizeBytes: number;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   onToggleStatus: (status: DiffStatus) => void;
   onSearchChange: (q: string) => void;
+  onMinSizeChange: (bytes: number) => void;
   onSelectAllActionable: () => void;
   onDeselectAll: () => void;
   onExpandAll: () => void;
@@ -68,8 +71,11 @@ export function SummaryStrip({
   warnings,
   activeStatuses,
   searchQuery,
+  minSizeBytes,
+  searchInputRef,
   onToggleStatus,
   onSearchChange,
+  onMinSizeChange,
   onSelectAllActionable,
   onDeselectAll,
   onExpandAll,
@@ -140,18 +146,32 @@ export function SummaryStrip({
           </span>
         </div>
 
-        {/* Search & Bulk Tree Controls */}
+        {/* Search, Min Size Filter & Bulk Tree Controls */}
         <div className="flex items-center gap-1.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Filter path or filename..."
-              className="w-48 rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
+              placeholder="Filter path (Ctrl+F)..."
+              className="w-44 rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
             />
           </div>
+
+          <select
+            value={minSizeBytes}
+            onChange={(e) => onMinSizeChange(Number(e.target.value) || 0)}
+            title="Filter by minimum file size"
+            className="cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-2 pr-6 text-[11px] text-neutral-300 focus:border-neutral-400 focus:outline-none"
+          >
+            <option value={0}>Any size</option>
+            <option value={1024 * 1024}>&gt;= 1 MB</option>
+            <option value={10 * 1024 * 1024}>&gt;= 10 MB</option>
+            <option value={100 * 1024 * 1024}>&gt;= 100 MB</option>
+            <option value={1024 * 1024 * 1024}>&gt;= 1 GB</option>
+          </select>
 
           <button
             type="button"

@@ -1,27 +1,34 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Copy,
   Database,
   HardDrive,
   Loader2,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
-import { formatBytes, formatDate } from "../lib/format";
+import { formatBytes, formatDate, formatDuration } from "../lib/format";
 import {
+  cancelOperation,
   findCrossDriveDuplicates,
   indexDriveNow,
   listCatalogDrives,
   removeCatalogDrive,
   searchCatalog,
+  verifyDriveIntegrity,
 } from "../lib/tauri";
 import type {
   CatalogDriveRecord,
   CatalogSearchHit,
   CrossDriveDuplicateGroup,
   DriveInfo,
+  DriveScrubReport,
+  ScrubProgressEvent,
 } from "../types/brosync";
 
 interface CatalogModalProps {
@@ -30,7 +37,7 @@ interface CatalogModalProps {
   onClose: () => void;
 }
 
-type CatalogTab = "search" | "drives" | "duplicates";
+type CatalogTab = "search" | "drives" | "duplicates" | "integrity";
 
 export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
   const [tab, setTab] = useState<CatalogTab>("search");
@@ -45,6 +52,12 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
 
   const [indexingMount, setIndexingMount] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Cold-storage Integrity Audit (Bit-Rot Scrub) state
+  const [seedHashes, setSeedHashes] = useState(true);
+  const [scrubbingUuid, setScrubbingUuid] = useState<string | null>(null);
+  const [scrubProgress, setScrubProgress] = useState<ScrubProgressEvent | null>(null);
+  const [scrubReport, setScrubReport] = useState<DriveScrubReport | null>(null);
 
   const refreshDrives = async () => {
     try {
@@ -112,12 +125,38 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
     }
   };
 
+  const handleScrubDrive = async (drive: CatalogDriveRecord) => {
+    if (!drive.currentMountPoint || scrubbingUuid) return;
+    setScrubbingUuid(drive.uuid);
+    setScrubProgress(null);
+    setScrubReport(null);
+    setNotice(null);
+    try {
+      const rep = await verifyDriveIntegrity(
+        drive.uuid,
+        drive.label,
+        drive.currentMountPoint,
+        seedHashes,
+        (evt) => setScrubProgress(evt),
+      );
+      setScrubReport(rep);
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `Integrity audit failed: ${typeof err === "string" ? err : String(err)}`,
+      });
+    } finally {
+      setScrubbingUuid(null);
+    }
+  };
+
   const handleRemoveDrive = async (uuid: string) => {
     await removeCatalogDrive(uuid);
     await refreshDrives();
   };
 
   const indexableLiveDrives = liveDrives.filter((d) => Boolean(d.uuid));
+  const onlineCatalogDrives = catalogDrives.filter((d) => d.isOnline && d.currentMountPoint);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
@@ -127,7 +166,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
           <div className="flex items-center gap-2.5">
             <Database className="h-4 w-4 text-neutral-300" />
             <h2 className="text-sm font-semibold text-neutral-100">
-              Offline Drive Catalog (SQLite FTS5)
+              Offline Drive Catalog &amp; Integrity Audit
             </h2>
             <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
               {catalogDrives.length} drives indexed
@@ -143,12 +182,13 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
         </div>
 
         {/* Tab Strip */}
-        <div className="flex items-center gap-1 border-b border-neutral-800 bg-[#101010] px-5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 bg-[#101010] px-5 py-2 text-xs">
           {(
             [
               { id: "search", label: "Offline Search", icon: Search },
               { id: "drives", label: `Registered Drives (${catalogDrives.length})`, icon: HardDrive },
               { id: "duplicates", label: "Cross-Drive Duplicates", icon: Copy },
+              { id: "integrity", label: "Bit-Rot Integrity Audit", icon: ShieldCheck },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -272,7 +312,6 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
 
           {tab === "drives" && (
             <div className="space-y-4">
-              {/* Index Connected Drive Action */}
               {indexableLiveDrives.length > 0 && (
                 <div className="rounded-lg border border-neutral-800 bg-[#101010] p-3">
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
@@ -445,6 +484,182 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                     </div>
                   </div>
                 ))
+              )}
+            </div>
+          )}
+
+          {tab === "integrity" && (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-neutral-100">
+                      Cold-Storage Bit-Rot Audit (BLAKE3 Scrub)
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-neutral-400">
+                      Re-reads indexed files on a connected external drive and checks BLAKE3
+                      digests to detect silent data corruption without modifying any files.
+                    </p>
+                  </div>
+                </div>
+
+                <label className="mt-3 flex cursor-pointer items-center gap-2 text-[11px] text-neutral-300">
+                  <input
+                    type="checkbox"
+                    checked={seedHashes}
+                    disabled={scrubbingUuid !== null}
+                    onChange={(e) => setSeedHashes(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-neutral-200"
+                  />
+                  <span>
+                    Seed baseline BLAKE3 checksums for files not yet hashed (recommended on first
+                    audit)
+                  </span>
+                </label>
+
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {onlineCatalogDrives.length === 0 ? (
+                    <span className="text-[11px] text-neutral-500">
+                      Connect and index an external drive first to run a BLAKE3 integrity scrub.
+                    </span>
+                  ) : (
+                    onlineCatalogDrives.map((d) => {
+                      const active = scrubbingUuid === d.uuid;
+                      return (
+                        <button
+                          key={d.uuid}
+                          type="button"
+                          disabled={scrubbingUuid !== null}
+                          onClick={() => void handleScrubDrive(d)}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white disabled:opacity-40"
+                        >
+                          {active ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                          )}
+                          Audit {d.label} ({d.fileCount.toLocaleString()} files)
+                        </button>
+                      );
+                    })
+                  )}
+                  {scrubbingUuid && (
+                    <button
+                      type="button"
+                      onClick={() => void cancelOperation()}
+                      className="rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
+                    >
+                      Cancel Audit
+                    </button>
+                  )}
+                </div>
+
+                {scrubbingUuid && scrubProgress && (
+                  <div className="mt-3 rounded border border-neutral-800 bg-[#0A0A0A] p-2.5">
+                    <div className="flex justify-between text-[11px] text-neutral-300">
+                      <span>
+                        Checked {scrubProgress.checkedFiles.toLocaleString()} /{" "}
+                        {scrubProgress.totalFiles.toLocaleString()} files
+                      </span>
+                      {scrubProgress.corruptedSoFar > 0 && (
+                        <span className="font-semibold text-rose-400">
+                          {scrubProgress.corruptedSoFar} corrupted!
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[10px] text-neutral-500">
+                      {scrubProgress.currentFile || "Hashing..."}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {scrubReport && (
+                <div className="space-y-3 rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {scrubReport.corruptedCount > 0 ? (
+                        <AlertTriangle className="h-5 w-5 text-rose-400" />
+                      ) : (
+                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                      )}
+                      <div>
+                        <div className="font-semibold text-neutral-100">
+                          {scrubReport.corruptedCount > 0
+                            ? `Bit-Rot Detected on ${scrubReport.driveLabel}!`
+                            : `${scrubReport.driveLabel} Passed Integrity Audit`}
+                        </div>
+                        <div className="text-[11px] text-neutral-400">
+                          {formatBytes(scrubReport.bytesVerified)} hashed in{" "}
+                          {formatDuration(scrubReport.durationMs)}
+                          {scrubReport.cancelled ? " (Cancelled)" : ""}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2 text-center">
+                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      <div className="text-sm font-bold text-emerald-400">
+                        {scrubReport.verifiedOk}
+                      </div>
+                      <div className="text-[10px] text-neutral-400">Verified OK</div>
+                    </div>
+                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      <div className="text-sm font-bold text-sky-400">
+                        {scrubReport.newlyHashedCount}
+                      </div>
+                      <div className="text-[10px] text-neutral-400">Newly Hashed</div>
+                    </div>
+                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      <div className="text-sm font-bold text-rose-400">
+                        {scrubReport.corruptedCount}
+                      </div>
+                      <div className="text-[10px] text-neutral-400">Corrupted</div>
+                    </div>
+                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      <div className="text-sm font-bold text-amber-400">
+                        {scrubReport.modifiedCount}
+                      </div>
+                      <div className="text-[10px] text-neutral-400">Modified</div>
+                    </div>
+                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      <div className="text-sm font-bold text-neutral-300">
+                        {scrubReport.missingCount}
+                      </div>
+                      <div className="text-[10px] text-neutral-400">Missing</div>
+                    </div>
+                  </div>
+
+                  {scrubReport.issues.length > 0 && (
+                    <div className="max-h-48 overflow-y-auto rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                      {scrubReport.issues.map((iss, idx) => (
+                        <div
+                          key={`${iss.relativePath}-${idx}`}
+                          className="border-b border-neutral-800/70 py-1.5 last:border-b-0"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                                iss.status === "corrupted"
+                                  ? "bg-rose-500/20 text-rose-300"
+                                  : iss.status === "modified"
+                                    ? "bg-amber-500/20 text-amber-300"
+                                    : "bg-neutral-800 text-neutral-300"
+                              }`}
+                            >
+                              {iss.status}
+                            </span>
+                            <span className="truncate font-mono text-neutral-200">
+                              {iss.relativePath}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-neutral-400">{iss.message}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}

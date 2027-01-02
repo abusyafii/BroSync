@@ -1,37 +1,56 @@
+import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   HardDrive,
   Loader2,
+  LogOut,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   X,
   XCircle,
 } from "lucide-react";
 import { formatBytes, formatDuration, formatEta, formatSpeed } from "../lib/format";
-import type { SyncProgressEvent, SyncReport } from "../types/brosync";
+import type { DriveInfo, SyncProgressEvent, SyncReport } from "../types/brosync";
 
 interface ProgressModalProps {
   open: boolean;
   isSyncing: boolean;
+  isPaused: boolean;
+  batchStatus?: { current: number; total: number; profileName: string } | null;
   progress: SyncProgressEvent | null;
   report: SyncReport | null;
+  ejectableDrive?: DriveInfo | null;
+  onPauseSync: () => void;
+  onResumeSync: () => void;
   onCancelSync: () => void;
   onRetryFailed: () => void;
   onRescan: () => void;
+  onEjectDrive?: (mountPoint: string, name: string) => Promise<void>;
   onClose: () => void;
 }
 
 export function ProgressModal({
   open,
   isSyncing,
+  isPaused,
+  batchStatus,
   progress,
   report,
+  ejectableDrive,
+  onPauseSync,
+  onResumeSync,
   onCancelSync,
   onRetryFailed,
   onRescan,
+  onEjectDrive,
   onClose,
 }: ProgressModalProps) {
+  const [ejecting, setEjecting] = useState(false);
+  const [ejectedMessage, setEjectedMessage] = useState<string | null>(null);
+
   if (!open) return null;
 
   const pct =
@@ -45,8 +64,11 @@ export function ProgressModal({
     ? Math.max(0, progress.totalBytes - progress.bytesTransferred)
     : 0;
 
-  const stageLabel =
-    progress?.stage === "moving"
+  const pausedNow = isPaused || progress?.stage === "paused";
+
+  const stageLabel = pausedNow
+    ? "Backup paused — click Resume to continue"
+    : progress?.stage === "moving"
       ? "Renaming moved files on drive..."
       : progress?.stage === "archiving"
         ? "Archiving previous version to BroSync Archive..."
@@ -58,19 +80,45 @@ export function ProgressModal({
               ? "Flushing OS buffers to drive..."
               : "Copying files atomically";
 
+  const handleSafeEject = async () => {
+    if (!ejectableDrive || !onEjectDrive || ejecting) return;
+    setEjecting(true);
+    try {
+      await onEjectDrive(ejectableDrive.mountPoint, ejectableDrive.name);
+      setEjectedMessage(`'${ejectableDrive.name}' safely ejected.`);
+    } catch (err) {
+      setEjectedMessage(`Eject failed: ${typeof err === "string" ? err : String(err)}`);
+    } finally {
+      setEjecting(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="w-full max-w-lg rounded-xl border border-neutral-800 bg-[#141414] p-5 shadow-2xl">
+        {batchStatus && (
+          <div className="mb-3 flex items-center justify-between rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-200">
+            <span>
+              Batch Queue ({batchStatus.current}/{batchStatus.total}):{" "}
+              <strong>{batchStatus.profileName}</strong>
+            </span>
+          </div>
+        )}
+
         {isSyncing ? (
           <>
             <div className="flex items-center gap-2.5">
-              {progress?.stage === "flushing" ? (
+              {pausedNow ? (
+                <Pause className="h-5 w-5 text-amber-400" />
+              ) : progress?.stage === "flushing" ? (
                 <HardDrive className="h-5 w-5 animate-pulse text-amber-400" />
               ) : (
                 <Loader2 className="h-5 w-5 animate-spin text-neutral-200" />
               )}
               <div>
-                <h2 className="text-sm font-semibold text-white">Backup in Progress</h2>
+                <h2 className="text-sm font-semibold text-white">
+                  {pausedNow ? "Backup Paused" : "Backup in Progress"}
+                </h2>
                 <p className="text-xs text-neutral-400">{stageLabel}</p>
               </div>
               <span className="ml-auto font-mono text-sm font-bold text-neutral-100">
@@ -81,7 +129,11 @@ export function ProgressModal({
             <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-neutral-800">
               <div
                 className={`h-full transition-all ${
-                  progress?.stage === "flushing" ? "bg-amber-400" : "bg-neutral-200"
+                  pausedNow
+                    ? "bg-amber-400"
+                    : progress?.stage === "flushing"
+                      ? "bg-amber-400"
+                      : "bg-neutral-200"
                 }`}
                 style={{ width: `${progress?.stage === "flushing" ? 100 : pct}%` }}
               />
@@ -98,13 +150,13 @@ export function ProgressModal({
               <div>
                 <span className="block text-[10px] uppercase text-neutral-500">Speed</span>
                 <strong className="font-mono text-neutral-100">
-                  {formatSpeed(progress?.speedBytesPerSec ?? 0)}
+                  {pausedNow ? "Paused" : formatSpeed(progress?.speedBytesPerSec ?? 0)}
                 </strong>
               </div>
               <div>
                 <span className="block text-[10px] uppercase text-neutral-500">ETA</span>
                 <strong className="font-mono text-neutral-200">
-                  {formatEta(remainingBytes, progress?.speedBytesPerSec ?? 0)}
+                  {pausedNow ? "—" : formatEta(remainingBytes, progress?.speedBytesPerSec ?? 0)}
                 </strong>
               </div>
             </div>
@@ -113,7 +165,26 @@ export function ProgressModal({
               {progress?.currentFile || "Preparing..."}
             </div>
 
-            <div className="mt-5 flex justify-end">
+            <div className="mt-5 flex justify-end gap-2">
+              {pausedNow ? (
+                <button
+                  type="button"
+                  onClick={onResumeSync}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Resume
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onPauseSync}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  Pause
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCancelSync}
@@ -155,7 +226,10 @@ export function ProgressModal({
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  setEjectedMessage(null);
+                  onClose();
+                }}
                 className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -165,6 +239,12 @@ export function ProgressModal({
             {report.abortedReason && (
               <div className="mt-3 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
                 {report.abortedReason}
+              </div>
+            )}
+
+            {ejectedMessage && (
+              <div className="mt-3 rounded-md border border-emerald-500/35 bg-emerald-500/10 p-2 text-xs text-emerald-200">
+                {ejectedMessage}
               </div>
             )}
 
@@ -191,7 +271,8 @@ export function ProgressModal({
               report.archivedCount > 0 ||
               report.encryptedCount > 0 ||
               report.resumedCount > 0 ||
-              report.verifiedCount > 0) && (
+              report.verifiedCount > 0 ||
+              report.emptyDirsCreated > 0) && (
               <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
                 {report.movedCount > 0 && (
                   <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-cyan-300">
@@ -218,6 +299,11 @@ export function ProgressModal({
                     BLAKE3 verified: <strong>{report.verifiedCount}</strong>
                   </span>
                 )}
+                {report.emptyDirsCreated > 0 && (
+                  <span className="rounded border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-neutral-200">
+                    Empty dirs created: <strong>{report.emptyDirsCreated}</strong>
+                  </span>
+                )}
               </div>
             )}
 
@@ -242,7 +328,27 @@ export function ProgressModal({
               </div>
             )}
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              {ejectableDrive &&
+                onEjectDrive &&
+                !report.cancelled &&
+                !report.abortedReason &&
+                report.failedItems.length === 0 && (
+                  <button
+                    type="button"
+                    disabled={ejecting}
+                    onClick={() => void handleSafeEject()}
+                    className="mr-auto inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45"
+                  >
+                    {ejecting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <LogOut className="h-3.5 w-3.5" />
+                    )}
+                    Safely Eject {ejectableDrive.name}
+                  </button>
+                )}
+
               {report.failedItems.length > 0 && (
                 <button
                   type="button"
@@ -255,7 +361,10 @@ export function ProgressModal({
               )}
               <button
                 type="button"
-                onClick={onRescan}
+                onClick={() => {
+                  setEjectedMessage(null);
+                  onRescan();
+                }}
                 className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -263,7 +372,10 @@ export function ProgressModal({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  setEjectedMessage(null);
+                  onClose();
+                }}
                 className="rounded-md border border-neutral-800 bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-800"
               >
                 Close
