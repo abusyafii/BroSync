@@ -28,14 +28,14 @@ export function MirrorConfirmModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-md rounded-xl border border-rose-500/40 bg-[#141414] p-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-xl border border-rose-500/40 bg-[var(--bg-header)] p-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Confirm Mirror Deletions</h2>
+              <h2 className="text-sm font-semibold text-neutral-50">Confirm Mirror Deletions</h2>
               <p className="text-xs text-neutral-400">
                 Mirror mode removes Destination-Only files not present in Source.
               </p>
@@ -44,13 +44,13 @@ export function MirrorConfirmModal({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-4 rounded-lg border border-neutral-800 bg-[#0D0D0D] p-3 text-xs">
+        <div className="mt-4 rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-3 text-xs">
           <div className="flex justify-between py-1">
             <span className="text-neutral-400">Files to copy / overwrite:</span>
             <strong className="text-emerald-300">{copyCount.toLocaleString()}</strong>
@@ -79,7 +79,7 @@ export function MirrorConfirmModal({
             </div>
           </div>
         ) : (
-          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3 text-xs">
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3 text-xs">
             <input
               type="checkbox"
               checked={useTrash}

@@ -99,7 +99,7 @@ export function SummaryStrip({
   };
 
   return (
-    <section className="border-b border-neutral-800/90 bg-[#121212] px-4 py-2">
+    <section className="border-b border-neutral-800/90 bg-[var(--bg-header)] px-4 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Status Filter Pills */}
         <div className="flex flex-wrap items-center gap-1.5">
@@ -114,7 +114,7 @@ export function SummaryStrip({
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
                     ? pill.activeClass
-                    : "border-neutral-800 bg-[#0D0D0D] text-neutral-500 hover:border-neutral-700 hover:text-neutral-300"
+                    : "border-neutral-800 bg-[var(--bg-canvas)] text-neutral-500 hover:border-neutral-700 hover:text-neutral-300"
                 }`}
               >
                 <span className={`h-2 w-2 rounded-full ${pill.dotClass}`} />
@@ -156,7 +156,7 @@ export function SummaryStrip({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter path (Ctrl+F)..."
-              className="w-44 rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
+              className="w-44 rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
             />
           </div>
 
@@ -164,7 +164,7 @@ export function SummaryStrip({
             value={minSizeBytes}
             onChange={(e) => onMinSizeChange(Number(e.target.value) || 0)}
             title="Filter by minimum file size"
-            className="cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-2 pr-6 text-[11px] text-neutral-300 focus:border-neutral-400 focus:outline-none"
+            className="cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1 pl-2 pr-6 text-[11px] text-neutral-300 focus:border-neutral-400 focus:outline-none"
           >
             <option value={0}>Any size</option>
             <option value={1024 * 1024}>&gt;= 1 MB</option>
@@ -177,7 +177,7 @@ export function SummaryStrip({
             type="button"
             onClick={onSelectAllActionable}
             title="Select all actionable files"
-            className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-[#1A1A1A] px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
+            className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800"
           >
             <CheckSquare className="h-3 w-3 text-neutral-200" />
             All
@@ -186,7 +186,7 @@ export function SummaryStrip({
             type="button"
             onClick={onDeselectAll}
             title="Deselect all files"
-            className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-[#1A1A1A] px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+            className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
           >
             <Square className="h-3 w-3 text-neutral-500" />
             None
@@ -195,7 +195,7 @@ export function SummaryStrip({
             type="button"
             onClick={onExpandAll}
             title="Expand all folders"
-            className="rounded border border-neutral-800 bg-[#1A1A1A] p-1 text-neutral-300 hover:bg-neutral-800"
+            className="rounded border border-neutral-800 bg-[var(--bg-surface)] p-1 text-neutral-300 hover:bg-neutral-800"
           >
             <ChevronsUpDown className="h-3.5 w-3.5" />
           </button>
@@ -203,7 +203,7 @@ export function SummaryStrip({
             type="button"
             onClick={onCollapseAll}
             title="Collapse all folders"
-            className="rounded border border-neutral-800 bg-[#1A1A1A] p-1 text-neutral-300 hover:bg-neutral-800"
+            className="rounded border border-neutral-800 bg-[var(--bg-surface)] p-1 text-neutral-300 hover:bg-neutral-800"
           >
             <ChevronsDownUp className="h-3.5 w-3.5" />
           </button>
@@ -212,7 +212,7 @@ export function SummaryStrip({
 
       {/* Collapsible Scan & Compatibility Warnings Drawer */}
       {showWarnings && warnings.length > 0 && (
-        <div className="mt-2 max-h-36 overflow-y-auto rounded-md border border-orange-500/30 bg-[#0A0A0A] p-2 text-xs">
+        <div className="mt-2 max-h-36 overflow-y-auto rounded-md border border-orange-500/30 bg-[var(--bg-input)] p-2 text-xs">
           {warnings.map((w, idx) => (
             <div
               key={`${w.relativePath}-${idx}`}

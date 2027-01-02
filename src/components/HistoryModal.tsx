@@ -51,7 +51,7 @@ export function HistoryModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -66,7 +66,7 @@ export function HistoryModal({
               <button
                 type="button"
                 onClick={() => void onClearHistory()}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-[#1A1A1A] px-2.5 py-1 text-[11px] text-neutral-400 hover:border-rose-500/40 hover:text-rose-300"
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-neutral-400 hover:border-rose-500/40 hover:text-rose-300"
               >
                 <Trash2 className="h-3 w-3" />
                 Clear
@@ -75,7 +75,7 @@ export function HistoryModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
             >
               <X className="h-4 w-4" />
             </button>
@@ -87,7 +87,7 @@ export function HistoryModal({
             className={`border-b border-neutral-800 px-5 py-1.5 text-xs ${
               exportStatus.type === "error"
                 ? "bg-rose-500/10 text-rose-300"
-                : "bg-[#101010] text-emerald-300"
+                : "bg-[var(--bg-header)] text-emerald-300"
             }`}
           >
             {exportStatus.text}
@@ -97,7 +97,7 @@ export function HistoryModal({
         {/* Body */}
         <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 py-4 text-xs">
           {entries.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+            <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
               No backup runs recorded yet. Completed sync sessions appear here with exportable logs.
             </div>
           ) : (
@@ -109,7 +109,7 @@ export function HistoryModal({
               return (
                 <div
                   key={entry.id}
-                  className="rounded-lg border border-neutral-800 bg-[#101010] p-3"
+                  className="rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -194,7 +194,7 @@ export function HistoryModal({
                             key={fmt}
                             type="button"
                             onClick={() => void handleExportClick(entry, fmt)}
-                            className="rounded border border-neutral-800 bg-[#1A1A1A] px-1.5 py-0.5 font-mono text-[10px] uppercase text-neutral-300 hover:border-neutral-600 hover:text-white"
+                            className="rounded border border-neutral-800 bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-neutral-300 hover:border-neutral-600 hover:text-neutral-50"
                           >
                             {fmt}
                           </button>
@@ -220,7 +220,7 @@ export function HistoryModal({
 
                   {/* Per-file action log */}
                   {expanded && r.actionLogs.length > 0 && (
-                    <div className="mt-2.5 max-h-48 overflow-y-auto rounded-md border border-neutral-800 bg-[#0A0A0A] p-2 font-mono text-[11px]">
+                    <div className="mt-2.5 max-h-48 overflow-y-auto rounded-md border border-neutral-800 bg-[var(--bg-input)] p-2 font-mono text-[11px]">
                       {r.actionLogs.map((log, idx) => (
                         <div
                           key={`${log.relativePath}-${idx}`}

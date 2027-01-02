@@ -1,8 +1,11 @@
 import type { CompareMethod, SymlinkPolicy, SyncMode } from "../types/brosync";
 
+export type ThemeMode = "dark" | "light";
+
 const STORAGE_KEY = "brosync.mvp.preferences.v1";
 
 export interface StoredPreferences {
+  theme: ThemeMode;
   syncMode: SyncMode;
   compareMethod: CompareMethod;
   customIgnorePatterns: string[];
@@ -23,6 +26,7 @@ export interface StoredPreferences {
 }
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
+  theme: "dark",
   syncMode: "safeCopy",
   compareMethod: "fastMetadata",
   customIgnorePatterns: [],
@@ -48,6 +52,7 @@ export function loadPreferences(): StoredPreferences {
     if (!raw) return DEFAULT_PREFERENCES;
     const parsed = JSON.parse(raw) as Partial<StoredPreferences>;
     return {
+      theme: parsed.theme === "light" ? "light" : "dark",
       syncMode: parsed.syncMode === "mirror" ? "mirror" : "safeCopy",
       compareMethod:
         parsed.compareMethod === "contentHash" || parsed.compareMethod === "sizeOnly"

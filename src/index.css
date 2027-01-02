@@ -1,8 +1,108 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  /* Theme #2: Carbon Graphite (Dark — Default) */
+  :root,
+  :root[data-theme="dark"] {
     color-scheme: dark;
+
+    --bg-canvas: #16171a;
+    --bg-header: #1d1f23;
+    --bg-surface: #22252a;
+    --bg-input: #181a1e;
+    --scrollbar-track: #16171a;
+    --scrollbar-thumb: #363a44;
+    --scrollbar-thumb-hover: #4b515e;
+
+    --color-neutral-950: #111318;
+    --color-neutral-900: #1b1d21;
+    --color-neutral-800: #333740;
+    --color-neutral-700: #434854;
+    --color-neutral-600: #5a6170;
+    --color-neutral-500: #717a8a;
+    --color-neutral-400: #9aa3b2;
+    --color-neutral-300: #c7ceda;
+    --color-neutral-200: #e2e8f0;
+    --color-neutral-100: #f1f5f9;
+    --color-neutral-50: #ffffff;
+  }
+
+  /* Matching Light Theme: Carbon Graphite Light (Crisp Porcelain & Slate) */
+  :root[data-theme="light"] {
+    color-scheme: light;
+
+    --bg-canvas: #f2f4f7;
+    --bg-header: #ffffff;
+    --bg-surface: #e8ecf1;
+    --bg-input: #f7f8fa;
+    --scrollbar-track: #f2f4f7;
+    --scrollbar-thumb: #c4cad6;
+    --scrollbar-thumb-hover: #9aa3b5;
+
+    --color-neutral-950: #ffffff;
+    --color-neutral-900: #ebeff4;
+    --color-neutral-800: #d1d6e0;
+    --color-neutral-700: #bcc3d0;
+    --color-neutral-600: #8790a2;
+    --color-neutral-500: #636c7e;
+    --color-neutral-400: #4b5563;
+    --color-neutral-300: #333b48;
+    --color-neutral-200: #1f242e;
+    --color-neutral-100: #181c23;
+    --color-neutral-50: #0d1015;
+
+    /* Calibrated high-contrast semantic tones for Light Mode */
+    --color-emerald-950: #dcfce7;
+    --color-emerald-900: #bbf7d0;
+    --color-emerald-700: #6ee7b7;
+    --color-emerald-600: #059669;
+    --color-emerald-500: #10b981;
+    --color-emerald-400: #059669;
+    --color-emerald-300: #047857;
+    --color-emerald-200: #065f46;
+    --color-emerald-100: #064e3b;
+
+    --color-rose-950: #ffe4e6;
+    --color-rose-900: #fecdd3;
+    --color-rose-700: #fda4af;
+    --color-rose-600: #e11d48;
+    --color-rose-500: #f43f5e;
+    --color-rose-400: #e11d48;
+    --color-rose-300: #be123c;
+    --color-rose-200: #9f1239;
+    --color-rose-100: #881337;
+
+    --color-amber-950: #fef3c7;
+    --color-amber-900: #fde68a;
+    --color-amber-700: #fcd34d;
+    --color-amber-500: #d97706;
+    --color-amber-400: #b45309;
+    --color-amber-300: #92400e;
+    --color-amber-200: #78350f;
+    --color-amber-100: #78350f;
+
+    --color-sky-950: #e0f2fe;
+    --color-sky-900: #bae6fd;
+    --color-sky-700: #7dd3fc;
+    --color-sky-500: #0284c7;
+    --color-sky-400: #0284c7;
+    --color-sky-300: #0369a1;
+    --color-sky-200: #075985;
+    --color-sky-100: #0c4a6e;
+
+    --color-cyan-950: #cffafe;
+    --color-cyan-500: #0891b2;
+    --color-cyan-400: #0891b2;
+    --color-cyan-300: #0e7490;
+    --color-cyan-200: #155e75;
+    --color-cyan-100: #164e63;
+
+    --color-violet-950: #ede9fe;
+    --color-violet-500: #7c3aed;
+    --color-violet-400: #7c3aed;
+    --color-violet-300: #6d28d9;
+    --color-violet-200: #5b21b6;
+    --color-violet-100: #4c1d95;
   }
 
   html,
@@ -12,42 +112,46 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0d0d0d;
-    color: #f5f5f5;
+    background-color: var(--bg-canvas);
+    color: var(--color-neutral-100);
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
 
-  /* Override native GTK light <select> widget in Linux WebKitGTK */
+  /* Override native GTK <select> widget in Linux WebKitGTK for both dark & light themes */
   select {
     appearance: none;
     -webkit-appearance: none;
-    background-color: #0a0a0a;
-    color: #f5f5f5;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a3a3a3' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-color: var(--bg-input);
+    color: var(--color-neutral-100);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
     background-size: 13px 13px;
     padding-right: 1.9rem;
   }
 
-  select option {
-    background-color: #141414;
-    color: #f5f5f5;
+  :root[data-theme="light"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%234b5563' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   }
 
-  /* Obsidian & Silver scrollbars for WebKitGTK */
+  select option {
+    background-color: var(--bg-header);
+    color: var(--color-neutral-100);
+  }
+
+  /* Scrollbars for WebKitGTK */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #0d0d0d;
+    background: var(--scrollbar-track);
   }
   ::-webkit-scrollbar-thumb {
-    background: #2e2e2e;
+    background: var(--scrollbar-thumb);
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #484848;
+    background: var(--scrollbar-thumb-hover);
   }
 }

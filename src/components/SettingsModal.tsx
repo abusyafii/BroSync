@@ -289,7 +289,7 @@ export function SettingsModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -299,7 +299,7 @@ export function SettingsModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -324,11 +324,11 @@ export function SettingsModal({
                     onClick={() => setDraftCompare(opt.id)}
                     className={`flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left transition-colors ${
                       active
-                        ? "border-neutral-200 bg-neutral-100/10 text-white"
-                        : "border-neutral-800 bg-[#101010] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900"
+                        ? "border-neutral-200 bg-neutral-100/10 text-neutral-50"
+                        : "border-neutral-800 bg-[var(--bg-header)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900"
                     }`}
                   >
-                    <Icon className={`h-4 w-4 ${active ? "text-white" : "text-neutral-400"}`} />
+                    <Icon className={`h-4 w-4 ${active ? "text-neutral-50" : "text-neutral-400"}`} />
                     <span className="font-semibold">{opt.title}</span>
                     <span className="text-[11px] leading-snug text-neutral-400">{opt.desc}</span>
                   </button>
@@ -343,7 +343,7 @@ export function SettingsModal({
               <Monitor className="h-3.5 w-3.5" />
               <span>Background, System Tray &amp; Power</span>
             </div>
-            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
@@ -408,7 +408,7 @@ export function SettingsModal({
             <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               Sync Mode &amp; Safety
             </h3>
-            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="font-medium text-neutral-100">Default Sync Mode</div>
@@ -416,7 +416,7 @@ export function SettingsModal({
                     Safe Copy never deletes files on Destination. Mirror removes orphans.
                   </div>
                 </div>
-                <div className="inline-flex shrink-0 rounded-md border border-neutral-800 bg-[#0A0A0A] p-0.5">
+                <div className="inline-flex shrink-0 rounded-md border border-neutral-800 bg-[var(--bg-input)] p-0.5">
                   <button
                     type="button"
                     disabled={disabled}
@@ -540,7 +540,7 @@ export function SettingsModal({
                         onChange={(e) =>
                           setDraftMaxVersions(Math.max(1, Number(e.target.value) || 5))
                         }
-                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
                     <label className="block">
@@ -553,7 +553,7 @@ export function SettingsModal({
                         onChange={(e) =>
                           setDraftMaxAgeDays(Math.max(1, Number(e.target.value) || 30))
                         }
-                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
                     <label className="block">
@@ -564,7 +564,7 @@ export function SettingsModal({
                         max={1000}
                         value={draftMaxGb}
                         onChange={(e) => setDraftMaxGb(Math.max(1, Number(e.target.value) || 10))}
-                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1 font-mono text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                       />
                     </label>
                   </div>
@@ -601,7 +601,7 @@ export function SettingsModal({
                     disabled={disabled}
                     value={draftSymlinks}
                     onChange={(e) => setDraftSymlinks(e.target.value as SymlinkPolicy)}
-                    className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-2 pr-7 text-[11px] text-neutral-100"
+                    className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1 pl-2 pr-7 text-[11px] text-neutral-100"
                   >
                     <option value="skip">Skip Symlinks (Safe Default)</option>
                     <option value="follow">Follow &amp; Copy Target</option>
@@ -618,7 +618,7 @@ export function SettingsModal({
               <Gauge className="h-3.5 w-3.5" />
               <span>Performance &amp; I/O Controls</span>
             </div>
-            <div className="grid grid-cols-2 gap-3 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
               <label className="block">
                 <span className="mb-1 block font-medium text-neutral-200">
                   Bandwidth Throttle (Token-Bucket)
@@ -627,7 +627,7 @@ export function SettingsModal({
                   disabled={disabled}
                   value={draftThrottle}
                   onChange={(e) => setDraftThrottle(Number(e.target.value) || 0)}
-                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value={0}>Unlimited</option>
                   <option value={100}>100 MB/s</option>
@@ -646,7 +646,7 @@ export function SettingsModal({
                   disabled={disabled}
                   value={draftWorkers}
                   onChange={(e) => setDraftWorkers(Number(e.target.value) || 0)}
-                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  className="w-full cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1.5 pl-2.5 pr-8 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value={0}>Auto (1 HDD / 3 SSD)</option>
                   <option value={1}>1 Worker (Sequential)</option>
@@ -663,7 +663,7 @@ export function SettingsModal({
               <Lock className="h-3.5 w-3.5 text-violet-400" />
               <span>Zero-Knowledge Vault Encryption (ChaCha20-Poly1305 + Argon2id)</span>
             </div>
-            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
               <p className="text-[11px] text-neutral-400">
                 Leave empty for unencrypted backups. Enter a passphrase to encrypt files as{" "}
                 <code className="text-neutral-300">*.brosync.enc</code> with automatic{" "}
@@ -677,7 +677,7 @@ export function SettingsModal({
                   value={draftPassphrase}
                   onChange={(e) => setDraftPassphrase(e.target.value)}
                   placeholder="Optional vault passphrase (session only)..."
-                  className="flex-1 rounded-md border border-neutral-800 bg-[#0A0A0A] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-violet-400 focus:outline-none"
+                  className="flex-1 rounded-md border border-neutral-800 bg-[var(--bg-input)] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-violet-400 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -707,7 +707,7 @@ export function SettingsModal({
               <Filter className="h-3.5 w-3.5" />
               <span>Ignore Rules &amp; Presets</span>
             </div>
-            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[#101010] p-3">
+            <div className="space-y-2.5 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-neutral-200">
                 <input
                   type="checkbox"
@@ -754,7 +754,7 @@ export function SettingsModal({
                   {defaultIgnorePatterns.map((pat) => (
                     <span
                       key={pat}
-                      className="rounded border border-neutral-800 bg-[#181818] px-1.5 py-0.5 font-mono text-[10px] text-neutral-300"
+                      className="rounded border border-neutral-800 bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-neutral-300"
                     >
                       {pat}
                     </span>
@@ -774,20 +774,20 @@ export function SettingsModal({
                   value={draftIgnore}
                   onChange={(e) => setDraftIgnore(e.target.value)}
                   placeholder={"*.log\nbuild/\n*.iso"}
-                  className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] p-2 font-mono text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none"
+                  className="w-full rounded-md border border-neutral-800 bg-[var(--bg-input)] p-2 font-mono text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none"
                 />
               </div>
             </div>
           </div>
 
           {/* Section 7: About & Diagnostic Logs */}
-          <div className="space-y-2 rounded-lg border border-neutral-800 bg-[#101010] px-3.5 py-2.5">
+          <div className="space-y-2 rounded-lg border border-neutral-800 bg-[var(--bg-header)] px-3.5 py-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <BroSyncLogo className="h-7 w-7" />
                 <div className="font-semibold text-neutral-100">BroSync</div>
               </div>
-              <span className="rounded border border-neutral-800 bg-[#181818] px-2 py-0.5 font-mono text-[10px] text-neutral-300">
+              <span className="rounded border border-neutral-800 bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10px] text-neutral-300">
                 v1.3.0
               </span>
             </div>
@@ -798,18 +798,18 @@ export function SettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 border-t border-neutral-800 bg-[#121212] px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-neutral-800 bg-[var(--bg-header)] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md border border-neutral-800 bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 hover:text-white"
+            className="rounded-md border border-neutral-800 bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 hover:text-neutral-50"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handleSaveAndClose}
-            className="rounded-md bg-neutral-100 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white"
+            className="rounded-md bg-neutral-100 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-50"
           >
             Save Settings
           </button>

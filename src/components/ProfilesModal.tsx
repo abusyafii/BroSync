@@ -195,7 +195,7 @@ export function ProfilesModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -221,7 +221,7 @@ export function ProfilesModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
             >
               <X className="h-4 w-4" />
             </button>
@@ -232,7 +232,7 @@ export function ProfilesModal({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
           {/* In-Place Profile Editor Drawer */}
           {editing && (
-            <div className="space-y-3 rounded-lg border border-sky-500/40 bg-[#101010] p-3.5">
+            <div className="space-y-3 rounded-lg border border-sky-500/40 bg-[var(--bg-header)] p-3.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
                   <Pencil className="h-3.5 w-3.5" />
@@ -241,7 +241,7 @@ export function ProfilesModal({
                 <button
                   type="button"
                   onClick={() => setEditing(null)}
-                  className="text-neutral-400 hover:text-white"
+                  className="text-neutral-400 hover:text-neutral-50"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -260,7 +260,7 @@ export function ProfilesModal({
                     type="text"
                     value={editing.name}
                     onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-neutral-400 focus:outline-none"
                   />
                 </label>
 
@@ -270,7 +270,7 @@ export function ProfilesModal({
                     type="text"
                     value={editing.sourcePath}
                     onChange={(e) => setEditing({ ...editing, sourcePath: e.target.value })}
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
                   />
                 </label>
 
@@ -282,7 +282,7 @@ export function ProfilesModal({
                     onChange={(e) =>
                       setEditing({ ...editing, fallbackDestPath: e.target.value })
                     }
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
                   />
                 </label>
 
@@ -293,7 +293,7 @@ export function ProfilesModal({
                     onChange={(e) =>
                       setEditing({ ...editing, syncMode: e.target.value as SyncMode })
                     }
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 text-xs text-neutral-100"
                   >
                     <option value="safeCopy">Safe Copy</option>
                     <option value="mirror">Mirror</option>
@@ -310,7 +310,7 @@ export function ProfilesModal({
                         compareMethod: e.target.value as CompareMethod,
                       })
                     }
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 text-xs text-neutral-100"
                   >
                     <option value="fastMetadata">Fast (Metadata)</option>
                     <option value="sizeOnly">Size Only (MTP)</option>
@@ -329,7 +329,7 @@ export function ProfilesModal({
                         autoSyncIntervalHours: v > 0 ? v : null,
                       });
                     }}
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 text-xs text-neutral-100"
                   >
                     <option value={0}>Manual</option>
                     <option value={6}>Every 6h</option>
@@ -348,7 +348,7 @@ export function ProfilesModal({
                         scheduleAction: e.target.value as ScheduleAction,
                       })
                     }
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 text-xs text-neutral-100"
                   >
                     <option value="remindOnly">Remind Only (Notification)</option>
                     <option value="autoRunSafeCopy">Auto-Run Safe Copy in Background</option>
@@ -365,7 +365,7 @@ export function ProfilesModal({
                         symlinkPolicy: e.target.value as SymlinkPolicy,
                       })
                     }
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 text-xs text-neutral-100"
                   >
                     <option value="skip">Skip (Default)</option>
                     <option value="follow">Follow Target</option>
@@ -391,7 +391,7 @@ export function ProfilesModal({
                         maxBytesPerSec: mb > 0 ? mb * 1024 * 1024 : null,
                       });
                     }}
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1.5 font-mono text-xs text-neutral-100"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1.5 font-mono text-xs text-neutral-100"
                   />
                 </label>
               </div>
@@ -466,7 +466,7 @@ export function ProfilesModal({
               </div>
 
               {/* Optional OS Keyring Vault Passphrase */}
-              <div className="rounded border border-neutral-800 bg-[#0B0B0B] p-2.5">
+              <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2.5">
                 <label className="flex cursor-pointer items-center gap-2 text-[11px] text-neutral-200">
                   <input
                     type="checkbox"
@@ -493,7 +493,7 @@ export function ProfilesModal({
                     value={editKeyringPass}
                     onChange={(e) => setEditKeyringPass(e.target.value)}
                     placeholder="Enter new vault passphrase to store in keyring (leave blank to keep existing)..."
-                    className="mt-2 w-full rounded border border-neutral-800 bg-[#121212] px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-600 focus:border-violet-400 focus:outline-none"
+                    className="mt-2 w-full rounded border border-neutral-800 bg-[var(--bg-header)] px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-600 focus:border-violet-400 focus:outline-none"
                   />
                 )}
               </div>
@@ -510,7 +510,7 @@ export function ProfilesModal({
                       setEditing({ ...editing, preSyncHook: e.target.value || null })
                     }
                     placeholder="e.g. echo starting"
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-[11px] text-neutral-100 placeholder-neutral-600"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1 font-mono text-[11px] text-neutral-100 placeholder-neutral-600"
                   />
                 </label>
                 <label className="block">
@@ -524,7 +524,7 @@ export function ProfilesModal({
                       setEditing({ ...editing, postSyncHook: e.target.value || null })
                     }
                     placeholder="e.g. notify-send Done"
-                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] px-2 py-1 font-mono text-[11px] text-neutral-100 placeholder-neutral-600"
+                    className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] px-2 py-1 font-mono text-[11px] text-neutral-100 placeholder-neutral-600"
                   />
                 </label>
               </div>
@@ -550,7 +550,7 @@ export function ProfilesModal({
                           );
                         }}
                         title={preset.patterns.join(", ")}
-                        className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:border-neutral-500 hover:text-white"
+                        className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:border-neutral-500 hover:text-neutral-50"
                       >
                         + {preset.label}
                       </button>
@@ -561,7 +561,7 @@ export function ProfilesModal({
                   rows={3}
                   value={editIgnoreText}
                   onChange={(e) => setEditIgnoreText(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-neutral-800 bg-[#0A0A0A] p-2 font-mono text-[11px] text-neutral-100"
+                  className="mt-0.5 w-full rounded border border-neutral-800 bg-[var(--bg-input)] p-2 font-mono text-[11px] text-neutral-100"
                 />
               </label>
 
@@ -577,7 +577,7 @@ export function ProfilesModal({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveEdit()}
-                  className="rounded-md bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white disabled:opacity-40"
+                  className="rounded-md bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-50 disabled:opacity-40"
                 >
                   {saving ? "Saving..." : "Update Profile"}
                 </button>
@@ -586,7 +586,7 @@ export function ProfilesModal({
           )}
 
           {/* Save Current Setup Form */}
-          <div className="rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
+          <div className="rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
               <Plus className="h-3.5 w-3.5" />
               <span>Save Current Setup as Profile</span>
@@ -594,7 +594,7 @@ export function ProfilesModal({
 
             {currentSource && currentDest ? (
               <>
-                <div className="mb-2.5 space-y-0.5 rounded border border-neutral-800/80 bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-neutral-400">
+                <div className="mb-2.5 space-y-0.5 rounded border border-neutral-800/80 bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11px] text-neutral-400">
                   <div className="truncate">
                     <span className="text-neutral-500">Src:</span> {currentSource}
                   </div>
@@ -610,13 +610,13 @@ export function ProfilesModal({
                     disabled={disabled || saving}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Work Projects -> WD Passport 2TB"
-                    className="flex-1 rounded-md border border-neutral-800 bg-[#0A0A0A] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none"
+                    className="flex-1 rounded-md border border-neutral-800 bg-[var(--bg-input)] px-3 py-1.5 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none"
                   />
                   <button
                     type="button"
                     disabled={!canSaveCurrent || disabled || saving}
                     onClick={() => void handleCreate()}
-                    className="rounded-md bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white disabled:opacity-40"
+                    className="rounded-md bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-50 disabled:opacity-40"
                   >
                     {saving ? "Saving..." : "Save Profile"}
                   </button>
@@ -650,7 +650,7 @@ export function ProfilesModal({
                     <select
                       value={scheduleHours}
                       onChange={(e) => setScheduleHours(Number(e.target.value) || 0)}
-                      className="cursor-pointer rounded border border-neutral-800 bg-[#0A0A0A] py-0.5 pl-2 pr-7 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
+                      className="cursor-pointer rounded border border-neutral-800 bg-[var(--bg-input)] py-0.5 pl-2 pr-7 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
                     >
                       <option value={0}>Manual</option>
                       <option value={6}>Every 6h</option>
@@ -663,7 +663,7 @@ export function ProfilesModal({
                     <select
                       value={scheduleAction}
                       onChange={(e) => setScheduleAction(e.target.value as ScheduleAction)}
-                      className="cursor-pointer rounded border border-neutral-800 bg-[#0A0A0A] py-0.5 pl-2 pr-7 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
+                      className="cursor-pointer rounded border border-neutral-800 bg-[var(--bg-input)] py-0.5 pl-2 pr-7 text-[11px] text-neutral-200 focus:border-neutral-400 focus:outline-none"
                     >
                       <option value="remindOnly">Remind Only</option>
                       <option value="autoRunSafeCopy">Auto-Run Safe Copy</option>
@@ -686,7 +686,7 @@ export function ProfilesModal({
             </div>
 
             {profiles.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-6 text-center text-neutral-500">
+              <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-6 text-center text-neutral-500">
                 No saved profiles yet. Save a profile above for one-click daily backups.
               </div>
             ) : (
@@ -699,8 +699,8 @@ export function ProfilesModal({
                       key={p.id}
                       className={`rounded-lg border p-3 transition-colors ${
                         isActive
-                          ? "border-neutral-400 bg-[#1B1B1B]"
-                          : "border-neutral-800 bg-[#101010]"
+                          ? "border-neutral-400 bg-[var(--bg-surface)]"
+                          : "border-neutral-800 bg-[var(--bg-header)]"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -793,7 +793,7 @@ export function ProfilesModal({
                             disabled={disabled}
                             onClick={() => startEdit(p)}
                             title="Edit profile settings"
-                            className="rounded-md border border-neutral-800 bg-[#141414] p-1.5 text-neutral-400 hover:border-neutral-600 hover:text-white disabled:opacity-40"
+                            className="rounded-md border border-neutral-800 bg-[var(--bg-header)] p-1.5 text-neutral-400 hover:border-neutral-600 hover:text-neutral-50 disabled:opacity-40"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -814,7 +814,7 @@ export function ProfilesModal({
                                 ? "Load profile and immediately scan"
                                 : "Connect target drive to scan"
                             }
-                            className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2.5 py-1.5 text-[11px] font-semibold text-neutral-950 hover:bg-white disabled:opacity-35"
+                            className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2.5 py-1.5 text-[11px] font-semibold text-neutral-950 hover:bg-neutral-50 disabled:opacity-35"
                           >
                             <Play className="h-3 w-3 fill-current" />
                             Load &amp; Scan
@@ -824,7 +824,7 @@ export function ProfilesModal({
                             disabled={disabled}
                             onClick={() => void onDeleteProfile(p.id)}
                             title="Delete profile"
-                            className="rounded-md border border-neutral-800 bg-[#141414] p-1.5 text-neutral-500 hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-40"
+                            className="rounded-md border border-neutral-800 bg-[var(--bg-header)] p-1.5 text-neutral-500 hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-40"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

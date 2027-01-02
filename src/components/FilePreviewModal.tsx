@@ -23,7 +23,7 @@ export function FilePreviewModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-neutral-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -35,7 +35,7 @@ export function FilePreviewModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -55,7 +55,7 @@ export function FilePreviewModal({
           ) : preview ? (
             <div className="space-y-4">
               {/* Metadata Strip */}
-              <div className="grid grid-cols-2 gap-3 rounded-lg border border-neutral-800 bg-[#0D0D0D] p-3">
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-3">
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
                     Source (Incoming)
@@ -81,7 +81,7 @@ export function FilePreviewModal({
               </div>
 
               {preview.note && (
-                <div className="rounded-md border border-neutral-800 bg-[#101010] px-3 py-2 text-[11px] text-neutral-400">
+                <div className="rounded-md border border-neutral-800 bg-[var(--bg-header)] px-3 py-2 text-[11px] text-neutral-400">
                   {preview.note}
                 </div>
               )}
@@ -89,7 +89,7 @@ export function FilePreviewModal({
               {/* Image side-by-side */}
               {preview.kind === "image" && (
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-lg border border-neutral-800 bg-[#0A0A0A] p-3 text-center">
+                  <div className="rounded-lg border border-neutral-800 bg-[var(--bg-input)] p-3 text-center">
                     <div className="mb-2 text-[10px] font-semibold uppercase text-emerald-400">
                       Source Preview
                     </div>
@@ -103,7 +103,7 @@ export function FilePreviewModal({
                       <div className="py-12 text-neutral-600">Unavailable</div>
                     )}
                   </div>
-                  <div className="rounded-lg border border-neutral-800 bg-[#0A0A0A] p-3 text-center">
+                  <div className="rounded-lg border border-neutral-800 bg-[var(--bg-input)] p-3 text-center">
                     <div className="mb-2 text-[10px] font-semibold uppercase text-neutral-400">
                       Destination Preview
                     </div>
@@ -122,7 +122,7 @@ export function FilePreviewModal({
 
               {/* Text line diff */}
               {preview.kind === "text" && (
-                <div className="overflow-x-auto rounded-lg border border-neutral-800 bg-[#0A0A0A] font-mono text-[11px] leading-relaxed">
+                <div className="overflow-x-auto rounded-lg border border-neutral-800 bg-[var(--bg-input)] font-mono text-[11px] leading-relaxed">
                   {preview.diffLines.length === 0 ? (
                     <div className="p-4 text-center text-neutral-500">Empty file.</div>
                   ) : (

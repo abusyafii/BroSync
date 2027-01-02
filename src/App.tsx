@@ -9,11 +9,13 @@ import {
   Database,
   History,
   Loader2,
+  Moon,
   RotateCcw,
   ScanSearch,
   Settings,
   ShieldCheck,
   Smartphone,
+  Sun,
   X,
   XCircle,
 } from "lucide-react";
@@ -31,7 +33,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { SummaryStrip } from "./components/SummaryStrip";
 import { SyncFooterBar } from "./components/SyncFooterBar";
 import { formatBytes } from "./lib/format";
-import { loadPreferences, savePreferences } from "./lib/storage";
+import { loadPreferences, savePreferences, type ThemeMode } from "./lib/storage";
 import {
   cancelOperation,
   clearHistory,
@@ -95,6 +97,7 @@ const ALL_STATUSES: DiffStatus[] = ["new", "modified", "moved", "identical", "de
 export default function App() {
   const initialPrefs = useMemo(() => loadPreferences(), []);
 
+  const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
   const [sourcePath, setSourcePath] = useState("");
   const [destPath, setDestPath] = useState("");
   const [syncMode, setSyncMode] = useState<SyncMode>(initialPrefs.syncMode);
@@ -175,7 +178,12 @@ export default function App() {
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
     savePreferences({
+      theme,
       syncMode,
       compareMethod,
       customIgnorePatterns,
@@ -196,6 +204,7 @@ export default function App() {
     });
     void setAppRuntimePrefs(closeToTray, preventSleep);
   }, [
+    theme,
     syncMode,
     compareMethod,
     customIgnorePatterns,
@@ -1200,22 +1209,22 @@ export default function App() {
           : { dot: "bg-neutral-500", text: "Ready" };
 
   return (
-    <div className="flex h-screen flex-col bg-[#0D0D0D] text-neutral-100">
+    <div className="flex h-screen flex-col bg-[var(--bg-canvas)] text-neutral-100">
       {/* Header */}
-      <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-neutral-800/90 bg-[#141414] px-4 py-2.5">
+      <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-neutral-800/90 bg-[var(--bg-header)] px-4 py-2.5">
         {/* Left: Logo + Brand Name + Active Profile Pill */}
         <div className="flex min-w-0 items-center gap-2.5">
           <BroSyncLogo className="h-7 w-7 shrink-0" />
-          <h1 className="text-[15px] font-bold tracking-tight text-white">BroSync</h1>
+          <h1 className="text-[15px] font-bold tracking-tight text-neutral-50">BroSync</h1>
           {activeProfile && (
-            <span className="inline-flex max-w-[170px] items-center gap-1 rounded-md border border-neutral-800 bg-[#1A1A1A] px-2 py-0.5 text-[11px] text-neutral-300">
+            <span className="inline-flex max-w-[170px] items-center gap-1 rounded-md border border-neutral-800 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-neutral-300">
               <Bookmark className="h-3 w-3 shrink-0 text-emerald-400" />
               <span className="truncate">{activeProfile.profile.name}</span>
               <button
                 type="button"
                 onClick={() => setActiveProfile(null)}
                 title="Detach active profile"
-                className="ml-0.5 text-neutral-500 hover:text-white"
+                className="ml-0.5 text-neutral-500 hover:text-neutral-50"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1225,7 +1234,7 @@ export default function App() {
 
         {/* Center: Mode Toggle + Compare Method Dropdown */}
         <div className="flex items-center justify-center gap-2">
-          <div className="inline-flex h-8 items-center rounded-md border border-neutral-800 bg-[#0B0B0B] p-0.5 text-xs">
+          <div className="inline-flex h-8 items-center rounded-md border border-neutral-800 bg-[var(--bg-input)] p-0.5 text-xs">
             <button
               type="button"
               disabled={busy}
@@ -1268,7 +1277,7 @@ export default function App() {
             disabled={busy}
             value={compareMethod}
             onChange={(e) => setCompareMethod(e.target.value as CompareMethod)}
-            className="h-8 cursor-pointer rounded-md border border-neutral-800 bg-[#0B0B0B] pl-2.5 pr-7 text-xs font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 focus:border-neutral-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="h-8 cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] pl-2.5 pr-7 text-xs font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 focus:border-neutral-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           >
             <option value="fastMetadata">Fast (Metadata)</option>
             <option value="sizeOnly">Size Only (MTP)</option>
@@ -1303,7 +1312,7 @@ export default function App() {
                   type="button"
                   onClick={handleClearWorkspace}
                   title="Clear paths and diff results to reset workspace"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1A1A1A] px-2.5 text-xs font-medium text-neutral-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-800 bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-neutral-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   Clear
@@ -1314,7 +1323,7 @@ export default function App() {
                 disabled={!canScan || busy}
                 onClick={handleScan}
                 title="Scan & Compare (Ctrl+R)"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-100 px-3 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-white disabled:cursor-not-allowed disabled:opacity-35"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-100 px-3 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <ScanSearch className="h-3.5 w-3.5" />
                 Scan &amp; Compare
@@ -1328,7 +1337,7 @@ export default function App() {
             onClick={() => setCatalogOpen(true)}
             title="Offline Drive Catalog & Bit-Rot Integrity Audit"
             aria-label="Open Drive Catalog"
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-50"
           >
             <Database className="h-4 w-4" />
           </button>
@@ -1339,7 +1348,7 @@ export default function App() {
             onClick={() => setArchiveOpen(true)}
             title="Version Archive (BroSync Archive) & Restore"
             aria-label="Open Archive Versions"
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-50"
           >
             <ArchiveRestore className="h-4 w-4" />
           </button>
@@ -1353,7 +1362,7 @@ export default function App() {
             }}
             title="Saved Backup Profiles & Batch Queue"
             aria-label="Open Saved Profiles"
-            className="relative flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+            className="relative flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-50"
           >
             <Bookmark className="h-4 w-4" />
             {profiles.length > 0 && (
@@ -1372,9 +1381,19 @@ export default function App() {
             }}
             title="Backup History & Exportable Reports"
             aria-label="Open Backup History"
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-50"
           >
             <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+            title={theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
+            aria-label={theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 transition-colors hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50"
+          >
+            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
           <button
@@ -1383,7 +1402,7 @@ export default function App() {
             onClick={() => setSettingsOpen(true)}
             title="Settings (Ctrl+,)"
             aria-label="Open Settings"
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1A1A1A] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:border-neutral-700 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-50"
           >
             <Settings className="h-4 w-4" />
           </button>
@@ -1414,7 +1433,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setHotplugNotice(null)}
-              className="text-emerald-300 hover:text-white"
+              className="text-emerald-300 hover:text-neutral-50"
             >
               Dismiss
             </button>
@@ -1430,7 +1449,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setInfoBanner(null)}
-            className="text-emerald-300 hover:text-white"
+            className="text-emerald-300 hover:text-neutral-50"
           >
             Dismiss
           </button>
@@ -1471,7 +1490,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setErrorBanner(null)}
-            className="text-rose-300 hover:text-white"
+            className="text-rose-300 hover:text-neutral-50"
           >
             Dismiss
           </button>
@@ -1511,7 +1530,7 @@ export default function App() {
           />
         </div>
       ) : (
-        <main className="flex flex-1 flex-col items-center justify-center bg-[#0D0D0D] p-8 text-center">
+        <main className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center">
           <BroSyncLogo className="h-14 w-14 opacity-90" />
           <h2 className="mt-4 text-sm font-semibold text-neutral-200">
             Select or Drop Source &amp; Destination Folders Below
@@ -1521,7 +1540,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setProfilesOpen(true)}
-              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-white"
+              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-neutral-50"
             >
               Profile
             </button>
@@ -1529,7 +1548,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCatalogOpen(true)}
-              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-white"
+              className="font-medium text-neutral-300 underline decoration-neutral-700 hover:text-neutral-50"
             >
               Drive Catalog
             </button>
@@ -1580,15 +1599,15 @@ export default function App() {
       )}
 
       {/* Always-Visible Slim Matte Footer Status Bar */}
-      <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/80 bg-[#090909] px-4 py-1.5 text-[11px] text-neutral-400">
+      <div className="flex select-none items-center justify-between gap-3 border-t border-neutral-800/80 bg-[var(--bg-canvas)] px-4 py-1.5 text-[11px] text-neutral-400">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusBarState.dot}`} />
             <span className="truncate font-medium">{statusBarState.text}</span>
           </span>
 
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 font-medium ${
               syncMode === "mirror" ? "text-rose-300/85" : "text-emerald-300/85"
             }`}
           >
@@ -1605,38 +1624,38 @@ export default function App() {
             disabled={busy}
             onClick={() => setSettingsOpen(true)}
             title="Click to configure comparison method and backup options"
-            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 font-medium text-neutral-300 transition-colors hover:border-neutral-700 hover:text-neutral-100 disabled:opacity-60"
           >
             <span className={`h-1.5 w-1.5 rounded-full ${compareFooterMeta.dot}`} />
             Compare: {compareFooterMeta.label}
           </button>
 
           {detectMoves && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="h-1.5 w-1.5 rounded-full bg-cyan-500/75" />
               Move Detect
             </span>
           )}
           {archiveBeforeOverwrite && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="h-1.5 w-1.5 rounded-full bg-teal-500/75" />
               Archive
             </span>
           )}
           {verifyAfterCopy && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500/75" />
               BLAKE3 Verify
             </span>
           )}
           {throttleMbPerSec > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-500/75" />
               {throttleMbPerSec} MB/s cap
             </span>
           )}
           {encryptPassphrase.trim().length > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="h-1.5 w-1.5 rounded-full bg-violet-500/75" />
               Vault Encrypted
             </span>
@@ -1644,7 +1663,7 @@ export default function App() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-400">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-400">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 drives.length > 0 ? "bg-emerald-500/80" : "bg-neutral-600"
@@ -1655,7 +1674,7 @@ export default function App() {
             </span>
           </span>
           {scanResult && scanResult.destTotalBytes > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800/90 bg-[#121212] px-2.5 py-0.5 text-neutral-300">
+            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800/90 bg-[var(--bg-header)] px-2.5 py-0.5 text-neutral-300">
               <span className="uppercase text-neutral-500">{scanResult.destFsType}</span>
               <span>{formatBytes(scanResult.destFreeBytes)} free</span>
             </span>

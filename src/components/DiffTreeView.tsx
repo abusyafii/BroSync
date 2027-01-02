@@ -156,7 +156,7 @@ export function DiffTreeView({
 
   if (rows.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center bg-[#0D0D0D] p-8 text-center text-neutral-400">
+      <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center text-neutral-400">
         <p className="text-sm font-medium text-neutral-300">No files match the current filters.</p>
         <p className="mt-1 text-xs text-neutral-500">
           Toggle status pills above or clear your search/size filter to view items.
@@ -166,9 +166,9 @@ export function DiffTreeView({
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-[#0D0D0D]">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-[var(--bg-canvas)]">
       {/* Sortable Column Header */}
-      <div className="grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-800/90 bg-[#141414] px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+      <div className="grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-800/90 bg-[var(--bg-header)] px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
         <button
           type="button"
           onClick={() => onSortChange("name")}
@@ -255,7 +255,7 @@ export function DiffTreeView({
                   height: `${virtualRow.size}px`,
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
-                className="group grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-900 px-4 text-xs hover:bg-[#171717]"
+                className="group grid grid-cols-[minmax(280px,1fr)_90px_115px_115px_135px_80px] items-center gap-2 border-b border-neutral-900 px-4 text-xs hover:bg-[var(--bg-surface)]"
               >
                 {row.kind === "folder" ? (
                   <>
@@ -271,10 +271,10 @@ export function DiffTreeView({
                         }
                         className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                           row.actionablePaths.length === 0
-                            ? "cursor-default border-neutral-800 bg-[#141414]"
+                            ? "cursor-default border-neutral-800 bg-[var(--bg-header)]"
                             : row.checkState !== "unchecked"
                               ? "border-neutral-200 bg-neutral-200 text-neutral-950"
-                              : "border-neutral-600 bg-[#141414] hover:border-neutral-400"
+                              : "border-neutral-600 bg-[var(--bg-header)] hover:border-neutral-400"
                         }`}
                       >
                         {row.checkState === "checked" && <Check className="h-3 w-3 stroke-[2.5]" />}
@@ -339,10 +339,10 @@ export function DiffTreeView({
                         onClick={() => onToggleFileSelection(row.entry.relativePath)}
                         className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                           !row.selectable
-                            ? "cursor-default border-neutral-800 bg-[#121212]"
+                            ? "cursor-default border-neutral-800 bg-[var(--bg-header)]"
                             : row.checked
                               ? "border-neutral-200 bg-neutral-200 text-neutral-950"
-                              : "border-neutral-600 bg-[#141414] hover:border-neutral-400"
+                              : "border-neutral-600 bg-[var(--bg-header)] hover:border-neutral-400"
                         }`}
                       >
                         {row.checked && <Check className="h-3 w-3 stroke-[2.5]" />}
@@ -424,7 +424,7 @@ export function DiffTreeView({
       {contextMenu && (
         <div
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          className="fixed z-50 w-56 rounded-lg border border-neutral-700 bg-[#181818] py-1 text-xs shadow-2xl"
+          className="fixed z-50 w-56 rounded-lg border border-neutral-700 bg-[var(--bg-surface)] py-1 text-xs shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           {contextMenu.kind === "file" && (

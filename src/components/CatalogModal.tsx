@@ -163,7 +163,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -178,14 +178,14 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Tab Strip */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 bg-[#101010] px-5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1 border-b border-neutral-800 bg-[var(--bg-header)] px-5 py-2 text-xs">
           {(
             [
               { id: "search", label: "Offline Search", icon: Search },
@@ -238,13 +238,13 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search files across all unplugged drives (e.g. Client_Final_Render.mov, invoice_2026)..."
-                    className="w-full rounded-md border border-neutral-800 bg-[#0A0A0A] py-2 pl-9 pr-3 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
+                    className="w-full rounded-md border border-neutral-800 bg-[var(--bg-input)] py-2 pl-9 pr-3 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
                   />
                 </div>
                 <select
                   value={driveFilter}
                   onChange={(e) => setDriveFilter(e.target.value)}
-                  className="cursor-pointer rounded-md border border-neutral-800 bg-[#0A0A0A] py-2 pl-2.5 pr-8 text-xs text-neutral-200 focus:border-neutral-400 focus:outline-none"
+                  className="cursor-pointer rounded-md border border-neutral-800 bg-[var(--bg-input)] py-2 pl-2.5 pr-8 text-xs text-neutral-200 focus:border-neutral-400 focus:outline-none"
                 >
                   <option value="">All drives</option>
                   {catalogDrives.map((d) => (
@@ -260,12 +260,12 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                   <Loader2 className="h-4 w-4 animate-spin" /> Searching FTS5 catalog...
                 </div>
               ) : !query.trim() ? (
-                <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+                <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
                   Type a filename or folder keyword above to search across all indexed external
                   drives—even when they are unplugged.
                 </div>
               ) : hits.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+                <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
                   No matching files found for &ldquo;{query}&rdquo;.
                 </div>
               ) : (
@@ -276,7 +276,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                   {hits.map((h, idx) => (
                     <div
                       key={`${h.driveUuid}-${h.relativePath}-${idx}`}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-[#101010] px-3 py-2"
+                      className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-[var(--bg-header)] px-3 py-2"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
@@ -316,7 +316,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
           {tab === "drives" && (
             <div className="space-y-4">
               {indexableLiveDrives.length > 0 && (
-                <div className="rounded-lg border border-neutral-800 bg-[#101010] p-3">
+                <div className="rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3">
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
                     Index Connected Drive Now
                   </div>
@@ -345,7 +345,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
               )}
 
               {catalogDrives.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+                <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
                   No drives indexed yet. Drives are indexed automatically after every backup, or
                   click &ldquo;Index Connected Drive Now&rdquo; above.
                 </div>
@@ -362,7 +362,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                     return (
                       <div
                         key={d.uuid}
-                        className="flex items-center justify-between gap-4 rounded-lg border border-neutral-800 bg-[#101010] p-3"
+                        className="flex items-center justify-between gap-4 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -432,7 +432,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                             type="button"
                             onClick={() => void handleRemoveDrive(d.uuid)}
                             title="Remove drive from offline catalog"
-                            className="rounded-md border border-neutral-800 bg-[#141414] p-1.5 text-neutral-500 hover:border-rose-500/40 hover:text-rose-400"
+                            className="rounded-md border border-neutral-800 bg-[var(--bg-header)] p-1.5 text-neutral-500 hover:border-rose-500/40 hover:text-rose-400"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -453,14 +453,14 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                   duplicates...
                 </div>
               ) : duplicates.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+                <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
                   No duplicate files (&gt;= 1 MB) detected across multiple indexed drives.
                 </div>
               ) : (
                 duplicates.map((group) => (
                   <div
                     key={`${group.fileName}-${group.sizeBytes}`}
-                    className="rounded-lg border border-neutral-800 bg-[#101010] p-3"
+                    className="rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-neutral-100">{group.fileName}</span>
@@ -493,7 +493,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
 
           {tab === "integrity" && (
             <div className="space-y-4">
-              <div className="rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
+              <div className="rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="font-semibold text-neutral-100">
@@ -534,7 +534,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                           type="button"
                           disabled={scrubbingUuid !== null}
                           onClick={() => void handleScrubDrive(d)}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white disabled:opacity-40"
+                          className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-3 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-50 disabled:opacity-40"
                         >
                           {active ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -558,7 +558,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                 </div>
 
                 {scrubbingUuid && scrubProgress && (
-                  <div className="mt-3 rounded border border-neutral-800 bg-[#0A0A0A] p-2.5">
+                  <div className="mt-3 rounded border border-neutral-800 bg-[var(--bg-input)] p-2.5">
                     <div className="flex justify-between text-[11px] text-neutral-300">
                       <span>
                         Checked {scrubProgress.checkedFiles.toLocaleString()} /{" "}
@@ -578,7 +578,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
               </div>
 
               {scrubReport && (
-                <div className="space-y-3 rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
+                <div className="space-y-3 rounded-lg border border-neutral-800 bg-[var(--bg-header)] p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       {scrubReport.corruptedCount > 0 ? (
@@ -633,31 +633,31 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                   </div>
 
                   <div className="grid grid-cols-5 gap-2 text-center">
-                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       <div className="text-sm font-bold text-emerald-400">
                         {scrubReport.verifiedOk}
                       </div>
                       <div className="text-[10px] text-neutral-400">Verified OK</div>
                     </div>
-                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       <div className="text-sm font-bold text-sky-400">
                         {scrubReport.newlyHashedCount}
                       </div>
                       <div className="text-[10px] text-neutral-400">Newly Hashed</div>
                     </div>
-                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       <div className="text-sm font-bold text-rose-400">
                         {scrubReport.corruptedCount}
                       </div>
                       <div className="text-[10px] text-neutral-400">Corrupted</div>
                     </div>
-                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       <div className="text-sm font-bold text-amber-400">
                         {scrubReport.modifiedCount}
                       </div>
                       <div className="text-[10px] text-neutral-400">Modified</div>
                     </div>
-                    <div className="rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       <div className="text-sm font-bold text-neutral-300">
                         {scrubReport.missingCount}
                       </div>
@@ -666,7 +666,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                   </div>
 
                   {scrubReport.issues.length > 0 && (
-                    <div className="max-h-48 overflow-y-auto rounded border border-neutral-800 bg-[#0A0A0A] p-2">
+                    <div className="max-h-48 overflow-y-auto rounded border border-neutral-800 bg-[var(--bg-input)] p-2">
                       {scrubReport.issues.map((iss, idx) => (
                         <div
                           key={`${iss.relativePath}-${idx}`}

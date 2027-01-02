@@ -83,7 +83,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[#141414] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-neutral-800 bg-[var(--bg-header)] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -100,7 +100,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
               type="button"
               disabled={loading || !destPath.trim()}
               onClick={() => void loadVersions()}
-              className="rounded-md border border-neutral-800 bg-[#1A1A1A] p-1.5 text-neutral-300 hover:bg-neutral-800 disabled:opacity-40"
+              className="rounded-md border border-neutral-800 bg-[var(--bg-surface)] p-1.5 text-neutral-300 hover:bg-neutral-800 disabled:opacity-40"
               title="Refresh archive"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -108,7 +108,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
             >
               <X className="h-4 w-4" />
             </button>
@@ -116,7 +116,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
         </div>
 
         {/* Search & Destination Info */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 bg-[#101010] px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 bg-[var(--bg-header)] px-5 py-2.5 text-xs">
           <div className="min-w-0 truncate font-mono text-[11px] text-neutral-400">
             Destination:{" "}
             <span className="text-neutral-200">{destPath || "Not selected"}</span>
@@ -128,7 +128,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter filename or snapshot..."
-              className="w-56 rounded-md border border-neutral-800 bg-[#0A0A0A] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
+              className="w-56 rounded-md border border-neutral-800 bg-[var(--bg-input)] py-1 pl-8 pr-2.5 text-xs text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
             />
           </div>
         </div>
@@ -153,14 +153,14 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
         {/* Body */}
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-4 text-xs">
           {!destPath.trim() ? (
-            <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+            <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
               Select a Destination folder in the bottom split panel to browse its{" "}
               <code className="text-neutral-300">BroSync Archive</code> snapshots.
             </div>
           ) : loading ? (
             <div className="p-8 text-center text-neutral-400">Scanning archive snapshots...</div>
           ) : filtered.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-neutral-500">
+            <div className="rounded-lg border border-dashed border-neutral-800 bg-[var(--bg-canvas)] p-8 text-center text-neutral-500">
               No archived versions found in{" "}
               <code className="text-neutral-300">BroSync Archive</code>. Enable{" "}
               <strong className="text-neutral-300">Archive replaced/deleted files</strong> in
@@ -172,7 +172,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
               return (
                 <div
                   key={v.archiveFilePath}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-[#101010] px-3 py-2.5"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-[var(--bg-header)] px-3 py-2.5"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -193,7 +193,7 @@ export function ArchiveModal({ open, sourcePath, destPath, onClose }: ArchiveMod
                       type="button"
                       disabled={busyItem}
                       onClick={() => void handleRestore(v, "dest")}
-                      className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2.5 py-1 text-[11px] font-semibold text-neutral-950 hover:bg-white disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2.5 py-1 text-[11px] font-semibold text-neutral-950 hover:bg-neutral-50 disabled:opacity-40"
                     >
                       <RotateCcw className="h-3 w-3" />
                       Restore to Dest

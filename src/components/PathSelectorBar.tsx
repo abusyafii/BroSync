@@ -54,7 +54,7 @@ export function PathSelectorBar({
   };
 
   return (
-    <section className="border-t border-neutral-800 bg-[#141414] px-4 py-3">
+    <section className="border-t border-neutral-800 bg-[var(--bg-header)] px-4 py-3">
       {/* Bottom 2-Column Splitview: Source <-> Destination */}
       <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2.5">
         <div className="min-w-0">
@@ -73,13 +73,13 @@ export function PathSelectorBar({
               disabled={disabled}
               onChange={(e) => onSourceChange(e.target.value)}
               placeholder="Select or drop source folder here..."
-              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
+              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[var(--bg-input)] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="button"
               disabled={disabled}
               onClick={onBrowseSource}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[var(--bg-surface)] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
             >
               <FolderOpen className="h-3.5 w-3.5 text-neutral-300" />
               Browse
@@ -92,7 +92,7 @@ export function PathSelectorBar({
           disabled={disabled || (!sourcePath && !destPath)}
           onClick={onSwapPaths}
           title="Swap Source and Destination"
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[#1C1C1C] text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-40"
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-800 bg-[var(--bg-surface)] text-neutral-300 hover:bg-neutral-800 hover:text-neutral-50 disabled:opacity-40"
         >
           <ArrowLeftRight className="h-3.5 w-3.5" />
         </button>
@@ -113,13 +113,13 @@ export function PathSelectorBar({
               disabled={disabled}
               onChange={(e) => onDestChange(e.target.value)}
               placeholder="Select or drop destination folder here..."
-              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[#0B0B0B] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
+              className="h-8 w-full min-w-0 rounded-md border border-neutral-800 bg-[var(--bg-input)] px-3 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="button"
               disabled={disabled}
               onClick={onBrowseDest}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[#1C1C1C] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-[var(--bg-surface)] px-3 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
             >
               <FolderOpen className="h-3.5 w-3.5 text-neutral-300" />
               Browse
@@ -169,8 +169,8 @@ export function PathSelectorBar({
                 key={drive.mountPoint}
                 className={`flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs ${
                   isSourceSelected || isDestSelected
-                    ? "border-neutral-500 bg-[#1D1D1D]"
-                    : "border-neutral-800 bg-[#101010]"
+                    ? "border-neutral-500 bg-[var(--bg-surface)]"
+                    : "border-neutral-800 bg-[var(--bg-header)]"
                 }`}
               >
                 {isMtp ? (

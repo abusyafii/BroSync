@@ -95,7 +95,7 @@ export function ProgressModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-lg rounded-xl border border-neutral-800 bg-[#141414] p-5 shadow-2xl">
+      <div className="w-full max-w-lg rounded-xl border border-neutral-800 bg-[var(--bg-header)] p-5 shadow-2xl">
         {batchStatus && (
           <div className="mb-3 flex items-center justify-between rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-200">
             <span>
@@ -116,7 +116,7 @@ export function ProgressModal({
                 <Loader2 className="h-5 w-5 animate-spin text-neutral-200" />
               )}
               <div>
-                <h2 className="text-sm font-semibold text-white">
+                <h2 className="text-sm font-semibold text-neutral-50">
                   {pausedNow ? "Backup Paused" : "Backup in Progress"}
                 </h2>
                 <p className="text-xs text-neutral-400">{stageLabel}</p>
@@ -139,7 +139,7 @@ export function ProgressModal({
               />
             </div>
 
-            <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2.5 text-xs">
+            <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-2.5 text-xs">
               <div>
                 <span className="block text-[10px] uppercase text-neutral-500">Files</span>
                 <strong className="font-mono text-neutral-200">
@@ -209,7 +209,7 @@ export function ProgressModal({
                   <CheckCircle2 className="h-6 w-6 text-emerald-400" />
                 )}
                 <div>
-                  <h2 className="text-sm font-semibold text-white">
+                  <h2 className="text-sm font-semibold text-neutral-50">
                     {report.abortedReason
                       ? "Backup Aborted (Circuit Breaker)"
                       : report.cancelled
@@ -230,7 +230,7 @@ export function ProgressModal({
                   setEjectedMessage(null);
                   onClose();
                 }}
-                className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+                className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-50"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -249,19 +249,19 @@ export function ProgressModal({
             )}
 
             <div className="mt-4 grid grid-cols-4 gap-2 text-center text-xs">
-              <div className="rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2">
+              <div className="rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-2">
                 <div className="text-base font-bold text-emerald-400">{report.copiedCount}</div>
                 <div className="text-[10px] text-neutral-400">Copied</div>
               </div>
-              <div className="rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2">
+              <div className="rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-2">
                 <div className="text-base font-bold text-amber-400">{report.updatedCount}</div>
                 <div className="text-[10px] text-neutral-400">Updated</div>
               </div>
-              <div className="rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2">
+              <div className="rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-2">
                 <div className="text-base font-bold text-rose-400">{report.deletedCount}</div>
                 <div className="text-[10px] text-neutral-400">Deleted</div>
               </div>
-              <div className="rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2">
+              <div className="rounded-lg border border-neutral-800 bg-[var(--bg-canvas)] p-2">
                 <div className="text-base font-bold text-neutral-300">{report.skippedCount}</div>
                 <div className="text-[10px] text-neutral-400">Skipped</div>
               </div>
@@ -312,7 +312,7 @@ export function ProgressModal({
                 <div className="mb-1 text-xs font-medium text-rose-300">
                   Failed items ({report.failedItems.length}):
                 </div>
-                <div className="max-h-36 overflow-y-auto rounded-md border border-rose-500/30 bg-[#0D0D0D] p-2 text-[11px]">
+                <div className="max-h-36 overflow-y-auto rounded-md border border-rose-500/30 bg-[var(--bg-canvas)] p-2 text-[11px]">
                   {report.failedItems.map((fi, idx) => (
                     <div
                       key={`${fi.action.relativePath}-${idx}`}
@@ -365,7 +365,7 @@ export function ProgressModal({
                   setEjectedMessage(null);
                   onRescan();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-white"
+                className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Re-scan
