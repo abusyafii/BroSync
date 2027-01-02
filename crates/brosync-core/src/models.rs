@@ -326,6 +326,8 @@ pub struct ActionLogItem {
     pub outcome: ActionLogOutcome,
     pub bytes: u64,
     pub verified: bool,
+    #[serde(default)]
+    pub verified_hash: Option<String>,
     pub error: Option<String>,
 }
 

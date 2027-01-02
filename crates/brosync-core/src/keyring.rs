@@ -1,9 +1,123 @@
+#[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
 
 use crate::models::CoreError;
 
 const SERVICE_NAME: &str = "app.brosync.desktop";
+
+#[cfg(target_os = "windows")]
+mod win_cred {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use crate::models::CoreError;
+
+    const CRED_TYPE_GENERIC: u32 = 1;
+    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written_low: u32,
+        last_written_high: u32,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut core::ffi::c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
+        fn CredFree(buffer: *mut core::ffi::c_void);
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn target_key(service: &str, profile_id: &str) -> Vec<u16> {
+        to_wide(&format!("{service}:{profile_id}"))
+    }
+
+    pub fn store(service: &str, profile_id: &str, passphrase: &str) -> Result<(), CoreError> {
+        let mut target = target_key(service, profile_id);
+        let mut user = to_wide(profile_id);
+        let mut secret = passphrase.as_bytes().to_vec();
+
+        let cred = CredentialW {
+            flags: 0,
+            cred_type: CRED_TYPE_GENERIC,
+            target_name: target.as_mut_ptr(),
+            comment: std::ptr::null_mut(),
+            last_written_low: 0,
+            last_written_high: 0,
+            credential_blob_size: secret.len() as u32,
+            credential_blob: secret.as_mut_ptr(),
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: std::ptr::null_mut(),
+            target_alias: std::ptr::null_mut(),
+            user_name: user.as_mut_ptr(),
+        };
+
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        if ok == 0 {
+            return Err(CoreError::Other(
+                "Failed to store passphrase in Windows Credential Manager".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn get(service: &str, profile_id: &str) -> Result<Option<String>, CoreError> {
+        let target = target_key(service, profile_id);
+        let mut cred_ptr: *mut CredentialW = std::ptr::null_mut();
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+        if ok == 0 || cred_ptr.is_null() {
+            return Ok(None);
+        }
+        let result = unsafe {
+            let cred = &*cred_ptr;
+            if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                None
+            } else {
+                let slice = std::slice::from_raw_parts(
+                    cred.credential_blob,
+                    cred.credential_blob_size as usize,
+                );
+                let s = String::from_utf8_lossy(slice).into_owned();
+                if s.is_empty() { None } else { Some(s) }
+            }
+        };
+        unsafe {
+            CredFree(cred_ptr.cast());
+        }
+        Ok(result)
+    }
+
+    pub fn delete(service: &str, profile_id: &str) -> Result<(), CoreError> {
+        let target = target_key(service, profile_id);
+        unsafe {
+            let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+        Ok(())
+    }
+}
 
 /// Check if an OS keyring helper is available on this machine.
 pub fn is_keyring_available() -> bool {
@@ -26,13 +140,17 @@ pub fn is_keyring_available() -> bool {
             .status()
             .is_ok()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         false
     }
 }
 
-/// Store a profile's vault passphrase in the OS keyring (stdin piped, never passed on argv on Linux).
+/// Store a profile's vault passphrase in the OS keyring.
 pub fn store_profile_passphrase(profile_id: &str, passphrase: &str) -> Result<(), CoreError> {
     if profile_id.trim().is_empty() || passphrase.is_empty() {
         return Err(CoreError::Other(
@@ -98,7 +216,12 @@ pub fn store_profile_passphrase(profile_id: &str, passphrase: &str) -> Result<()
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        win_cred::store(SERVICE_NAME, profile_id, passphrase)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Err(CoreError::Other(
             "OS keyring integration is not supported on this platform yet".to_string(),
@@ -152,7 +275,12 @@ pub fn get_profile_passphrase(profile_id: &str) -> Result<Option<String>, CoreEr
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        win_cred::get(SERVICE_NAME, profile_id)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Ok(None)
     }
@@ -180,7 +308,12 @@ pub fn delete_profile_passphrase(profile_id: &str) -> Result<(), CoreError> {
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        win_cred::delete(SERVICE_NAME, profile_id)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         Ok(())
     }

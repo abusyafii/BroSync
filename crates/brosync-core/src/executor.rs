@@ -162,7 +162,17 @@ struct CopyOutcome {
     bytes_total: u64,
     resumed: bool,
     verified: bool,
+    verified_hash: Option<String>,
     encrypted: bool,
+}
+
+fn hex_digest(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
 }
 
 enum CopyCallbackEvent {
@@ -508,6 +518,7 @@ where
         drop(writer);
 
         let mut verified = false;
+        let mut verified_hash = None;
         if let Some(h) = src_hasher {
             on_event(CopyCallbackEvent::Verifying);
             let expected = *h.finalize().as_bytes();
@@ -518,6 +529,7 @@ where
                 ));
             }
             verified = true;
+            verified_hash = Some(hex_digest(&actual));
         }
 
         if let Some(mtime) = src_mtime {
@@ -529,6 +541,7 @@ where
             bytes_total: written_total,
             resumed: false,
             verified,
+            verified_hash,
             encrypted: false,
         })
     })();
@@ -644,6 +657,7 @@ where
     drop(reader);
 
     let mut verified = false;
+    let mut verified_hash = None;
     if verify_after_copy {
         on_event(CopyCallbackEvent::Verifying);
         let src_hash = compute_blake3_file(src_path, cancel_flag)?;
@@ -656,6 +670,7 @@ where
             ));
         }
         verified = true;
+        verified_hash = Some(hex_digest(&dst_hash));
     }
 
     if let Some(mtime) = src_mtime_ft {
@@ -669,6 +684,7 @@ where
         bytes_total: sidecar.bytes_written,
         resumed,
         verified,
+        verified_hash,
         encrypted: false,
     })
 }
@@ -897,6 +913,7 @@ where
                     outcome: ActionLogOutcome::Skipped,
                     bytes: 0,
                     verified: false,
+                    verified_hash: None,
                     error: Some("File appeared in Source after scan".to_string()),
                 });
                 *completed_files += 1;
@@ -954,6 +971,7 @@ where
                         outcome: ActionLogOutcome::Deleted,
                         bytes: dst_size,
                         verified: false,
+                        verified_hash: None,
                         error: None,
                     });
                     prune_empty_parents(dst_path.parent(), dst_root);
@@ -970,6 +988,7 @@ where
                         outcome: ActionLogOutcome::Failed,
                         bytes: dst_size,
                         verified: false,
+                        verified_hash: None,
                         error: Some(err_msg.clone()),
                     });
                     if fatal || *consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
@@ -1042,6 +1061,7 @@ where
                     outcome: ActionLogOutcome::Moved,
                     bytes: file_size,
                     verified: false,
+                    verified_hash: None,
                     error: None,
                 });
             }
@@ -1059,6 +1079,7 @@ where
                     outcome: ActionLogOutcome::Failed,
                     bytes: file_size,
                     verified: false,
+                    verified_hash: None,
                     error: Some(msg.clone()),
                 });
                 if fatal || consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
@@ -1155,6 +1176,7 @@ where
                                 outcome: ActionLogOutcome::Skipped,
                                 bytes: 0,
                                 verified: false,
+                                verified_hash: None,
                                 error: Some(err),
                             });
                         }
@@ -1186,6 +1208,7 @@ where
                                     outcome: ActionLogOutcome::Skipped,
                                     bytes: src_meta.len(),
                                     verified: false,
+                                    verified_hash: None,
                                     error: Some(err),
                                 });
                             }
@@ -1216,6 +1239,7 @@ where
                                         outcome: ActionLogOutcome::Skipped,
                                         bytes: src_meta.len(),
                                         verified: false,
+                                        verified_hash: None,
                                         error: Some(err),
                                     });
                                 }
@@ -1252,6 +1276,7 @@ where
                                                 outcome: ActionLogOutcome::Failed,
                                                 bytes: src_meta.len(),
                                                 verified: false,
+                                                verified_hash: None,
                                                 error: Some(msg),
                                             });
                                         }
@@ -1363,6 +1388,7 @@ where
                             bytes_total,
                             resumed: false,
                             verified: false,
+                            verified_hash: None,
                             encrypted: true,
                         })
                     } else if src_meta.len() >= resumable_threshold {
@@ -1422,6 +1448,7 @@ where
                                     outcome: log_outcome,
                                     bytes: outcome.bytes_total,
                                     verified: outcome.verified,
+                                    verified_hash: outcome.verified_hash,
                                     error: None,
                                 });
                             }
@@ -1448,6 +1475,7 @@ where
                                     outcome: ActionLogOutcome::Failed,
                                     bytes: src_meta.len(),
                                     verified: false,
+                                    verified_hash: None,
                                     error: Some(msg.clone()),
                                 });
                                 if fatal || errs >= CIRCUIT_BREAKER_THRESHOLD {
@@ -1521,6 +1549,7 @@ where
                                 },
                                 bytes: n,
                                 verified: false,
+                                verified_hash: None,
                                 error: None,
                             });
                         }
@@ -1536,6 +1565,7 @@ where
                                 outcome: ActionLogOutcome::Failed,
                                 bytes: 0,
                                 verified: false,
+                                verified_hash: None,
                                 error: Some(msg),
                             });
                         }
@@ -1566,6 +1596,7 @@ where
                     outcome: ActionLogOutcome::Skipped,
                     bytes: 0,
                     verified: false,
+                    verified_hash: None,
                     error: Some(err),
                 });
                 completed_files += 1;
@@ -1587,6 +1618,7 @@ where
                     outcome: ActionLogOutcome::Skipped,
                     bytes: src_meta.len(),
                     verified: false,
+                    verified_hash: None,
                     error: Some(err),
                 });
                 completed_files += 1;
@@ -1614,6 +1646,7 @@ where
                         outcome: ActionLogOutcome::Skipped,
                         bytes: src_meta.len(),
                         verified: false,
+                        verified_hash: None,
                         error: Some(err),
                     });
                     completed_files += 1;
@@ -1657,6 +1690,7 @@ where
                                 outcome: ActionLogOutcome::Failed,
                                 bytes: src_meta.len(),
                                 verified: false,
+                                verified_hash: None,
                                 error: Some(msg),
                             });
                             completed_files += 1;
@@ -1745,6 +1779,7 @@ where
                 bytes_total,
                 resumed: false,
                 verified: false,
+                verified_hash: None,
                 encrypted: true,
             })
         } else if use_resumable {
@@ -1806,6 +1841,7 @@ where
                     outcome: log_outcome,
                     bytes: outcome.bytes_total,
                     verified: outcome.verified,
+                    verified_hash: outcome.verified_hash,
                     error: None,
                 });
             }
@@ -1827,6 +1863,7 @@ where
                     outcome: ActionLogOutcome::Failed,
                     bytes: src_meta.len(),
                     verified: false,
+                    verified_hash: None,
                     error: Some(msg.clone()),
                 });
                 if fatal || consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {
@@ -1853,6 +1890,7 @@ where
                     outcome: ActionLogOutcome::Failed,
                     bytes: src_meta.len(),
                     verified: false,
+                    verified_hash: None,
                     error: Some(msg),
                 });
                 if consecutive_io_errors >= CIRCUIT_BREAKER_THRESHOLD {

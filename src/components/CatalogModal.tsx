@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Download,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -15,9 +16,11 @@ import {
 import { formatBytes, formatDate, formatDuration } from "../lib/format";
 import {
   cancelOperation,
+  exportScrubReport,
   findCrossDriveDuplicates,
   indexDriveNow,
   listCatalogDrives,
+  pickExportPath,
   removeCatalogDrive,
   searchCatalog,
   verifyDriveIntegrity,
@@ -576,7 +579,7 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
 
               {scrubReport && (
                 <div className="space-y-3 rounded-lg border border-neutral-800 bg-[#101010] p-3.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       {scrubReport.corruptedCount > 0 ? (
                         <AlertTriangle className="h-5 w-5 text-rose-400" />
@@ -595,6 +598,37 @@ export function CatalogModal({ open, liveDrives, onClose }: CatalogModalProps) {
                           {scrubReport.cancelled ? " (Cancelled)" : ""}
                         </div>
                       </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {(["json", "txt"] as const).map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={async () => {
+                            const target = await pickExportPath(
+                              `brosync-audit-${scrubReport.driveLabel}.${fmt}`,
+                              fmt,
+                            );
+                            if (!target) return;
+                            try {
+                              await exportScrubReport(scrubReport, fmt, target);
+                              setNotice({
+                                type: "success",
+                                text: `Exported audit report to ${target}`,
+                              });
+                            } catch (err) {
+                              setNotice({
+                                type: "error",
+                                text: typeof err === "string" ? err : String(err),
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[10px] font-medium uppercase text-neutral-200 hover:bg-neutral-700"
+                        >
+                          <Download className="h-3 w-3" />
+                          {fmt}
+                        </button>
+                      ))}
                     </div>
                   </div>
 

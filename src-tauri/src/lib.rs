@@ -2,15 +2,15 @@ mod autostart;
 mod commands;
 mod inhibitor;
 mod logging;
+mod tray;
 mod watcher;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use commands::AppState;
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use tracing_subscriber::EnvFilter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -34,26 +34,30 @@ pub fn run() {
                 Arc::clone(&state.prevent_sleep),
             );
 
-            // System Tray with Show / Quit actions (enables background USB hotplug & schedules)
-            let show_item = MenuItem::with_id(app, "show", "Show BroSync", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit BroSync", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            // System Tray with dynamic Connected Devices, Ready Profiles & Quit menu
+            let tray_menu = tray::build_tray_menu(app.handle(), "Ready")?;
 
-            let mut tray_builder = TrayIconBuilder::with_id("brosync-tray")
+            let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
                 .menu(&tray_menu)
-                .tooltip("BroSync — Smart Backup Utility")
-                .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                    "show" => {
+                .tooltip("BroSync — Ready")
+                .on_menu_event(|app_handle, event| {
+                    let id = event.id.as_ref();
+                    if id == "show" {
                         if let Some(win) = app_handle.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
-                    }
-                    "quit" => {
+                    } else if id == "quit" {
                         app_handle.exit(0);
+                    } else if let Some(profile_id) = id.strip_prefix("profile:") {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                        let _ = app_handle.emit("brosync://tray-open-profile", profile_id);
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -115,6 +119,7 @@ pub fn run() {
             commands::list_catalog_drives,
             commands::index_drive_now,
             commands::verify_drive_integrity,
+            commands::export_scrub_report,
             commands::search_catalog,
             commands::find_cross_drive_duplicates,
             commands::remove_catalog_drive,

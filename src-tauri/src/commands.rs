@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -27,11 +28,12 @@ use brosync_core::{
     SyncRequest, DEFAULT_IGNORE_PATTERNS,
 };
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::autostart;
 use crate::inhibitor::SleepInhibitor;
 use crate::logging;
+use crate::tray;
 
 pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
@@ -206,7 +208,7 @@ pub async fn scan_and_diff(
     Ok(result)
 }
 
-fn auto_index_destination_drive(dest_path: &str) {
+fn auto_index_destination_drive(dest_path: &str, verified_hashes: HashMap<String, String>) {
     let drives = brosync_core::list_mounted_drives();
     let Some((drive, rel_subpath)) = split_path_into_drive_and_relative(dest_path, &drives) else {
         return;
@@ -225,15 +227,25 @@ fn auto_index_destination_drive(dest_path: &str) {
         &cancel,
         &mut |_| {},
     ) {
-        let files: Vec<_> = scan.files.into_values().collect();
+        let mut files: Vec<_> = scan.files.into_values().collect();
+        if !verified_hashes.is_empty() {
+            for f in &mut files {
+                if let Some(h) = verified_hashes.get(&f.relative_path) {
+                    f.blake3_hash = Some(h.clone());
+                }
+            }
+        }
         if let Ok(indexed) =
             index_drive_snapshot(&default_catalog_db_path(), &drive, &rel_subpath, &files)
         {
             logging::write_log(
                 "INFO",
                 &format!(
-                    "Offline catalog indexed {} files for drive '{}' (subpath='{}')",
-                    indexed, drive.name, rel_subpath
+                    "Offline catalog indexed {} files for drive '{}' (subpath='{}', verified_hashes={})",
+                    indexed,
+                    drive.name,
+                    rel_subpath,
+                    verified_hashes.len()
                 ),
             );
         }
@@ -242,6 +254,7 @@ fn auto_index_destination_drive(dest_path: &str) {
 
 #[tauri::command]
 pub async fn execute_sync(
+    app: AppHandle,
     request: SyncRequest,
     on_progress: Channel<SyncProgressEvent>,
     state: State<'_, AppState>,
@@ -257,6 +270,9 @@ pub async fn execute_sync(
     let cancel_flag = Arc::clone(&state.cancel_flag);
     let pause_ctrl = Arc::clone(&state.pause_ctrl);
     let req_clone = request.clone();
+    let app_for_progress = app.clone();
+
+    tray::refresh_tray_menu(&app, "Backup in progress...");
 
     logging::write_log(
         "INFO",
@@ -273,15 +289,33 @@ pub async fn execute_sync(
 
     let report = tauri::async_runtime::spawn_blocking(move || {
         execute_sync_controlled(&request, &cancel_flag, Some(&pause_ctrl), |evt| {
+            let pct = if evt.total_bytes > 0 {
+                ((evt.bytes_transferred * 100) / evt.total_bytes).min(100)
+            } else {
+                0
+            };
+            tray::update_tray_tooltip(
+                &app_for_progress,
+                &format!(
+                    "BroSync — {:?} {}% ({}/{})",
+                    evt.stage, pct, evt.completed_files, evt.total_files
+                ),
+            );
             let _ = on_progress.send(evt);
         })
     })
     .await
-    .map_err(|e| format!("Sync task failed: {e}"))?
     .map_err(|e| {
+        tray::refresh_tray_menu(&app, "Ready");
+        format!("Sync task failed: {e}")
+    })?
+    .map_err(|e| {
+        tray::refresh_tray_menu(&app, "Ready");
         logging::write_log("ERROR", &format!("Sync failed: {e}"));
         e.to_string()
     })?;
+
+    tray::refresh_tray_menu(&app, "Ready");
 
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,9 +340,18 @@ pub async fn execute_sync(
         if let Some(pid) = req_clone.profile_id.as_deref() {
             let _ = mark_profile_synced(&default_profiles_path(), pid, now_secs);
         }
+        let verified_hashes: HashMap<String, String> = report
+            .action_logs
+            .iter()
+            .filter_map(|log| {
+                log.verified_hash
+                    .as_ref()
+                    .map(|h| (log.relative_path.clone(), h.clone()))
+            })
+            .collect();
         let dest_for_catalog = req_clone.destination.clone();
         std::thread::spawn(move || {
-            auto_index_destination_drive(&dest_for_catalog);
+            auto_index_destination_drive(&dest_for_catalog, verified_hashes);
         });
     }
 
@@ -641,8 +684,11 @@ pub async fn list_profiles() -> Result<Vec<ResolvedProfile>, String> {
 }
 
 #[tauri::command]
-pub async fn save_profile(mut profile: BackupProfile) -> Result<ResolvedProfile, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn save_profile(
+    app: AppHandle,
+    mut profile: BackupProfile,
+) -> Result<ResolvedProfile, String> {
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
         let drives = brosync_core::list_mounted_drives();
 
         if let Some((drive, rel)) =
@@ -655,25 +701,29 @@ pub async fn save_profile(mut profile: BackupProfile) -> Result<ResolvedProfile,
 
         let saved = upsert_profile(&default_profiles_path(), profile).map_err(|e| e.to_string())?;
         logging::write_log("INFO", &format!("Saved backup profile '{}'", saved.name));
-        Ok(resolve_profile(&saved, &drives))
+        Ok::<_, String>(resolve_profile(&saved, &drives))
     })
     .await
-    .map_err(|e| format!("Failed to save profile: {e}"))?
+    .map_err(|e| format!("Failed to save profile: {e}"))??;
+    tray::refresh_tray_menu(&app, "Ready");
+    Ok(resolved)
 }
 
 #[tauri::command]
-pub async fn delete_profile(id: String) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn delete_profile(app: AppHandle, id: String) -> Result<bool, String> {
+    let removed = tauri::async_runtime::spawn_blocking(move || {
         let _ = core_delete_passphrase(&id);
         let removed =
             core_delete_profile(&default_profiles_path(), &id).map_err(|e| e.to_string())?;
         if removed {
             logging::write_log("INFO", &format!("Deleted backup profile '{id}'"));
         }
-        Ok(removed)
+        Ok::<_, String>(removed)
     })
     .await
-    .map_err(|e| format!("Failed to delete profile: {e}"))?
+    .map_err(|e| format!("Failed to delete profile: {e}"))??;
+    tray::refresh_tray_menu(&app, "Ready");
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -858,6 +908,54 @@ pub async fn verify_drive_integrity(
     })
     .await
     .map_err(|e| format!("Integrity audit task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_scrub_report(
+    report: DriveScrubReport,
+    format: String,
+    target_path: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let content = match format.to_lowercase().as_str() {
+            "json" => serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?,
+            "txt" => {
+                let mut out = format!(
+                    "BroSync Cold-Storage Integrity Audit (BLAKE3)\nDrive: {} ({})\nDuration: {} ms\nBytes Verified: {}\nSummary: OK={}, NewlyHashed={}, Corrupted={}, Modified={}, Missing={}, Unreadable={}\n\n",
+                    report.drive_label,
+                    report.drive_uuid,
+                    report.duration_ms,
+                    report.bytes_verified,
+                    report.verified_ok,
+                    report.newly_hashed_count,
+                    report.corrupted_count,
+                    report.modified_count,
+                    report.missing_count,
+                    report.unreadable_count
+                );
+                if report.issues.is_empty() {
+                    out.push_str("No integrity issues detected.\n");
+                } else {
+                    for iss in &report.issues {
+                        out.push_str(&format!(
+                            "[{:?}] {} — {}\n",
+                            iss.status, iss.relative_path, iss.message
+                        ));
+                    }
+                }
+                out
+            }
+            other => return Err(format!("Unsupported audit export format: {other}")),
+        };
+        fs::write(&target_path, content).map_err(|e| e.to_string())?;
+        logging::write_log(
+            "INFO",
+            &format!("Exported integrity audit report to '{target_path}'"),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Export audit report task failed: {e}"))?
 }
 
 #[tauri::command]

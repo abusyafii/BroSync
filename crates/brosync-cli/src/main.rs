@@ -862,7 +862,21 @@ fn run_single_sync(
                         &idx_cancel,
                         &mut |_| {},
                     ) {
-                        let files: Vec<_> = scan_after.files.into_values().collect();
+                        let verified_hashes: std::collections::HashMap<String, String> = report
+                            .action_logs
+                            .iter()
+                            .filter_map(|log| {
+                                log.verified_hash
+                                    .as_ref()
+                                    .map(|h| (log.relative_path.clone(), h.clone()))
+                            })
+                            .collect();
+                        let mut files: Vec<_> = scan_after.files.into_values().collect();
+                        for f in &mut files {
+                            if let Some(h) = verified_hashes.get(&f.relative_path) {
+                                f.blake3_hash = Some(h.clone());
+                            }
+                        }
                         let _ = index_drive_snapshot(
                             &default_catalog_db_path(),
                             &drive,

@@ -23,8 +23,8 @@ pub use crypto::{
 };
 pub use differ::scan_and_diff;
 pub use drives::{
-    get_disk_space, is_mtp_path, is_network_path, list_mounted_drives, resolve_mount_for_path,
-    safe_eject_drive, split_path_into_drive_and_relative,
+    get_disk_space, is_mtp_path, is_network_path, list_mounted_drives, normalize_long_path,
+    resolve_mount_for_path, safe_eject_drive, split_path_into_drive_and_relative,
 };
 pub use executor::{execute_sync, execute_sync_controlled, PauseController};
 pub use history::{

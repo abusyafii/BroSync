@@ -231,6 +231,13 @@ export async function onAutoSyncFinished(handler: (profileId: string) => void): 
   });
 }
 
+export async function onTrayOpenProfile(handler: (profileId: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("brosync://tray-open-profile", (event) => {
+    handler(event.payload);
+  });
+}
+
 export async function onNativeFileDrop(
   handler: (paths: string[], position: { x: number; y: number }) => void,
 ): Promise<UnlistenFn> {
@@ -285,6 +292,14 @@ export async function verifyDriveIntegrity(
     seedMissingHashes,
     onProgress: channel,
   });
+}
+
+export async function exportScrubReport(
+  report: DriveScrubReport,
+  format: "json" | "txt",
+  targetPath: string,
+): Promise<void> {
+  await invoke("export_scrub_report", { report, format, targetPath });
 }
 
 export async function searchCatalog(

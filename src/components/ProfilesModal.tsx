@@ -13,18 +13,21 @@ import {
   Play,
   Plus,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { formatDate } from "../lib/format";
 import {
   deleteProfilePassphrase,
+  getIgnorePresets,
   isKeyringAvailable,
   storeProfilePassphrase,
 } from "../lib/tauri";
 import type {
   BackupProfile,
   CompareMethod,
+  IgnorePreset,
   ResolvedProfile,
   ScheduleAction,
   SymlinkPolicy,
@@ -87,6 +90,7 @@ export function ProfilesModal({
   const [scheduleAction, setScheduleAction] = useState<ScheduleAction>("remindOnly");
   const [saving, setSaving] = useState(false);
   const [keyringReady, setKeyringReady] = useState(false);
+  const [ignorePresets, setIgnorePresets] = useState<IgnorePreset[]>([]);
 
   // In-place editor state
   const [editing, setEditing] = useState<BackupProfile | null>(null);
@@ -100,6 +104,7 @@ export function ProfilesModal({
       setEditing(null);
       setEditNotice(null);
       void isKeyringAvailable().then(setKeyringReady);
+      void getIgnorePresets().then(setIgnorePresets);
     }
   }, [open, currentVerifyAfterCopy]);
 
@@ -528,6 +533,30 @@ export function ProfilesModal({
                 <span className="text-[10px] text-neutral-400">
                   Custom Ignore Patterns (one per line)
                 </span>
+                {ignorePresets.length > 0 && (
+                  <div className="my-1.5 flex flex-wrap items-center gap-1">
+                    <Sparkles className="h-3 w-3 text-amber-400" />
+                    {ignorePresets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          const existing = editIgnoreText
+                            .split("\n")
+                            .map((s) => s.trim())
+                            .filter((s) => s.length > 0);
+                          setEditIgnoreText(
+                            Array.from(new Set([...existing, ...preset.patterns])).join("\n"),
+                          );
+                        }}
+                        title={preset.patterns.join(", ")}
+                        className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:border-neutral-500 hover:text-white"
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <textarea
                   rows={3}
                   value={editIgnoreText}

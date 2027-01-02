@@ -49,6 +49,7 @@ import {
   onDrivesChanged,
   onNativeFileDrop,
   onProfileDriveConnected,
+  onTrayOpenProfile,
   pauseOperation,
   pickExportPath,
   pickFolder,
@@ -525,6 +526,32 @@ export default function App() {
       });
     }
   };
+
+  const loadProfileRef = useRef(handleLoadProfile);
+  loadProfileRef.current = handleLoadProfile;
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void onTrayOpenProfile((profileId) => {
+      void listProfiles().then((latest) => {
+        setProfiles(latest);
+        const match = latest.find((p) => p.profile.id === profileId);
+        if (match && match.driveOnline) {
+          void loadProfileRef.current(match, true);
+        } else {
+          setProfilesOpen(true);
+        }
+      });
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   const handleRunBatchOnline = async (onlineProfiles: ResolvedProfile[]) => {
     if (onlineProfiles.length === 0) return;

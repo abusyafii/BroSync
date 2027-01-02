@@ -598,6 +598,128 @@ fn list_macos_drives() -> Vec<DriveInfo> {
 }
 
 #[cfg(target_os = "windows")]
+fn detect_windows_rotational(letter: char) -> Option<bool> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct StoragePropertyQuery {
+        property_id: u32,
+        query_type: u32,
+        additional_parameters: [u8; 1],
+    }
+
+    #[repr(C)]
+    struct DeviceSeekPenaltyDescriptor {
+        version: u32,
+        size: u32,
+        incurs_seek_penalty: u8,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *mut core::ffi::c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *mut core::ffi::c_void,
+        ) -> isize;
+        fn DeviceIoControl(
+            h_device: isize,
+            dw_io_control_code: u32,
+            lp_in_buffer: *const core::ffi::c_void,
+            n_in_buffer_size: u32,
+            lp_out_buffer: *mut core::ffi::c_void,
+            n_out_buffer_size: u32,
+            lp_bytes_returned: *mut u32,
+            lp_overlapped: *mut core::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
+
+    let vol_path = format!(r"\\.\{letter}:");
+    let wide: Vec<u16> = std::ffi::OsStr::new(&vol_path)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+
+    let query = StoragePropertyQuery {
+        property_id: STORAGE_DEVICE_SEEK_PENALTY_PROPERTY,
+        query_type: 0, // PropertyStandardQuery
+        additional_parameters: [0],
+    };
+    let mut desc = DeviceSeekPenaltyDescriptor {
+        version: 0,
+        size: 0,
+        incurs_seek_penalty: 0,
+    };
+    let mut bytes_ret: u32 = 0;
+
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&query as *const StoragePropertyQuery).cast(),
+            std::mem::size_of::<StoragePropertyQuery>() as u32,
+            (&mut desc as *mut DeviceSeekPenaltyDescriptor).cast(),
+            std::mem::size_of::<DeviceSeekPenaltyDescriptor>() as u32,
+            &mut bytes_ret,
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe {
+        CloseHandle(handle);
+    }
+
+    if ok != 0 && bytes_ret as usize >= std::mem::size_of::<DeviceSeekPenaltyDescriptor>() {
+        Some(desc.incurs_seek_penalty != 0)
+    } else {
+        None
+    }
+}
+
+/// Transparently add Windows extended-length `\\?\` prefix for paths exceeding MAX_PATH (248+ chars).
+pub fn normalize_long_path(path: &Path) -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let s = path.to_string_lossy();
+        if s.len() >= 248 && !s.starts_with(r"\\?\") {
+            if let Some(unc) = s.strip_prefix(r"\\") {
+                return std::path::PathBuf::from(format!(r"\\?\UNC\{unc}"));
+            }
+            if path.is_absolute() {
+                return std::path::PathBuf::from(format!(r"\\?\{s}"));
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(target_os = "windows")]
 fn list_windows_drives() -> Vec<DriveInfo> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -694,7 +816,11 @@ fn list_windows_drives() -> Vec<DriveInfo> {
             },
             uuid,
             serial: None,
-            is_rotational: None,
+            is_rotational: if dtype == DRIVE_REMOTE {
+                None
+            } else {
+                detect_windows_rotational(letter)
+            },
         });
     }
     drives.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));

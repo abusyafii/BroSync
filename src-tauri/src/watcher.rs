@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::inhibitor::SleepInhibitor;
 use crate::logging;
+use crate::tray;
 
 fn drive_signature(drives: &[DriveInfo]) -> HashSet<String> {
     drives
@@ -320,6 +321,7 @@ pub fn spawn_hotplug_watcher(
                 .collect();
 
             let _ = app.emit("brosync://drives-changed", &current_drives);
+            tray::refresh_tray_menu(&app, "Ready");
             logging::write_log(
                 "INFO",
                 &format!(

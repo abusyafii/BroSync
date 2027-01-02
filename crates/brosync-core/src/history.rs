@@ -198,6 +198,7 @@ mod tests {
                     outcome: ActionLogOutcome::Copied,
                     bytes: 1024,
                     verified: true,
+                    verified_hash: None,
                     error: None,
                 }],
                 ..Default::default()
